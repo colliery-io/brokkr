@@ -439,6 +439,56 @@ fn stack_help_lists_status_events_logs_and_delete() {
     assert!(stdout.contains("--limit"), "{stdout}");
 }
 
+// BROKKR-T-0422: `stack status --wait` and its exit codes. The live path is
+// in the integration and BDD suites.
+#[test]
+fn stack_status_help_documents_wait_and_the_exit_codes() {
+    let mut cmd = brokkr();
+    cmd.args(["stack", "status", "--help"]);
+    let (output, stdout, _) = run(cmd);
+    assert!(output.status.success());
+    for flag in ["--wait", "--timeout <SECONDS>", "--interval <SECONDS>"] {
+        assert!(stdout.contains(flag), "{flag}: {stdout}");
+    }
+    assert!(stdout.contains("[default: 5]"), "{stdout}");
+    assert!(stdout.contains("124"), "{stdout}");
+}
+
+#[test]
+fn stack_status_timeout_and_interval_need_wait() {
+    for extra in [&["--timeout", "60"][..], &["--interval", "2"][..]] {
+        let mut cmd = sandboxed(brokkr());
+        cmd.args(["stack", "status", "payments"]).args(extra);
+        let (output, _, stderr) = run(cmd);
+        assert_eq!(output.status.code(), Some(2), "{extra:?}: {stderr}");
+        assert!(stderr.contains("--wait"), "{extra:?}: {stderr}");
+    }
+    for bad in ["0", "-1", "soon"] {
+        let mut cmd = sandboxed(brokkr());
+        cmd.args(["stack", "status", "payments", "--wait", "--timeout", bad]);
+        let (output, _, stderr) = run(cmd);
+        assert_eq!(output.status.code(), Some(2), "{bad}: {stderr}");
+    }
+}
+
+#[test]
+fn stack_status_wait_parses_then_needs_a_connection() {
+    let mut cmd = sandboxed(brokkr());
+    cmd.args([
+        "stack",
+        "status",
+        "payments",
+        "--wait",
+        "--timeout",
+        "60",
+        "--interval",
+        "2",
+    ]);
+    let (output, _, stderr) = run(cmd);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.starts_with("error:"), "{stderr}");
+}
+
 #[test]
 fn generator_rotate_and_whoami_have_help() {
     let mut cmd = brokkr();

@@ -88,6 +88,23 @@ brokkr stack status payments
 
 The latest revision, the agents that have the stack and each one's health report. Before an agent has reported, one line says so: target an agent or match a label, then wait one poll. For what the cluster said, `brokkr stack events payments` and `brokkr stack logs payments` print the broker's retained window. A generator PAK may read all three for its own stacks.
 
+### Wait until the stack is healthy
+
+In a script or a CI job, do not poll `stack status` in a loop. Add `--wait`:
+
+```bash
+brokkr apply -f ./k8s --stack payments --target-label env:prod
+brokkr stack status payments --wait --timeout 600
+```
+
+The command waits until each agent that has the stack reports the latest revision healthy. A healthy report on an older revision does not count. The command prints one line for each change. Then it exits:
+
+- `0` when the stack is healthy.
+- `1` at once when an agent reports the latest revision degraded or failing, or when no agent has the stack.
+- `124` when the timeout ends. The error names the agents that are not healthy.
+
+The agent reports health each 60 seconds by default, so set a timeout of some minutes. The [CLI reference](../../reference/cli/#brokkr-stack-status) gives the full rules.
+
 ## Remove a resource
 
 A stack's desired state is the single latest bundle, and the agent prunes anything no longer present. To delete a resource, remove its file from the folder and re-apply — the next reconcile deletes it from the cluster. Object ordering within the folder doesn't matter: the agent front-loads `Namespace` and `CustomResourceDefinition` objects.

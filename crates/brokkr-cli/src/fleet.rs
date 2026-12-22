@@ -83,7 +83,13 @@ pub enum StackCommand {
     /// The latest revision, then each agent that has the stack with its
     /// health report. Requires an admin PAK or the PAK of the generator that
     /// owns the stack.
-    Status(StackRef),
+    ///
+    /// With --wait, the command waits until each agent that has the stack
+    /// reports the latest revision healthy. It prints one line for each
+    /// change. Exit codes: 0 when the stack is healthy; 1 when an agent
+    /// reports degraded or failing, when no agent has the stack, or on an
+    /// error; 124 when the timeout ends.
+    Status(StackStatusArgs),
 
     /// Show the retained Kubernetes events of a stack.
     ///
@@ -111,6 +117,38 @@ pub struct StackRef {
     /// The name or the id of the stack.
     #[arg(value_name = "STACK")]
     stack: String,
+}
+
+#[derive(Debug, Args)]
+pub struct StackStatusArgs {
+    /// The name or the id of the stack.
+    #[arg(value_name = "STACK")]
+    stack: String,
+
+    /// Wait until each agent that has the stack reports the latest revision
+    /// healthy.
+    #[arg(long)]
+    wait: bool,
+
+    /// Stop the wait after this many seconds and exit 124. If you do not
+    /// give a timeout, the command waits with no limit.
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        requires = "wait",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    timeout: Option<u64>,
+
+    /// The time between two reads of the stack status, in seconds.
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 5,
+        requires = "wait",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    interval: u64,
 }
 
 #[derive(Debug, Args)]
@@ -410,6 +448,9 @@ pub async fn stack(client: &BrokkrClient, command: StackCommand) -> Result<(), S
                 .find_stack(&args.stack)
                 .await
                 .map_err(|e| e.to_string())?;
+            if args.wait {
+                return wait_status(client, &stack, &args).await;
+            }
             let objects = client
                 .list_deployment_objects(stack.id)
                 .await
@@ -570,6 +611,286 @@ pub fn status_report(
     out
 }
 
+// ---------------------------------------------------------------------------
+// `brokkr stack status --wait` (BROKKR-T-0422).
+//
+// The broker gives one health record for each agent and deployment object.
+// The latest revision is the newest deployment object, so an agent is healthy
+// at the latest revision only when it has a `healthy` record on that object.
+// A healthy record on an older revision does not count.
+//
+// The agents of the stack are the agents that reported on any of its
+// revisions: a generator PAK cannot read the targets of an agent, so the CLI
+// cannot know an agent that never reported.
+// ---------------------------------------------------------------------------
+
+/// The exit code when the wait times out, as `timeout(1)` uses.
+pub const EXIT_TIMED_OUT: u8 = 124;
+
+/// How long after a revision is submitted the wait accepts that no agent has
+/// reported on the stack. The agent reports health each 60 seconds by
+/// default (`deployment_health_interval`), so this is two reports.
+pub const NO_AGENT_GRACE_SECS: i64 = 120;
+
+/// The state of an agent with no report on the latest revision yet.
+const PENDING: &str = "pending";
+
+/// The state of a stack at one read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaitSnapshot {
+    /// The sequence of the latest revision; `None` when nothing was pushed.
+    pub revision: Option<i64>,
+    /// The latest revision is a deletion marker.
+    pub deletion: bool,
+    /// Seconds since the latest revision was submitted.
+    pub revision_age_secs: i64,
+    /// Each agent that reported on any revision, by name, with its status at
+    /// the latest revision, or `pending` when it has no report on it.
+    pub agents: std::collections::BTreeMap<String, String>,
+}
+
+/// What one read of the stack means for the wait.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WaitVerdict {
+    /// Each agent reports the latest revision healthy.
+    Healthy,
+    /// The stack cannot become healthy: the text says why.
+    Failed(String),
+    /// Read again.
+    Waiting,
+}
+
+/// How the wait ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WaitOutcome {
+    Healthy(String),
+    Failed(String),
+    TimedOut(String),
+}
+
+/// Build the snapshot of one read from the broker's answers.
+pub fn wait_snapshot(
+    objects: &[brokkr_client::types::DeploymentObject],
+    health: &brokkr_client::types::StackHealthResponse,
+    agents: &[brokkr_client::types::Agent],
+    now: chrono::DateTime<chrono::Utc>,
+) -> WaitSnapshot {
+    let latest = objects.iter().max_by_key(|o| o.sequence_id);
+    // An agent is named by its name. When two agents have the same name, the
+    // id follows the name, so the two do not merge into one.
+    let name_of = |id: &uuid::Uuid| match agents.iter().find(|a| a.id == *id) {
+        Some(a) if agents.iter().filter(|b| b.name == a.name).count() > 1 => {
+            format!("{} {}", a.name, a.id)
+        }
+        Some(a) => a.name.clone(),
+        None => id.to_string(),
+    };
+    let mut states = std::collections::BTreeMap::new();
+    for object in &health.deployment_objects {
+        for report in &object.agents {
+            let name = name_of(&report.agent_id);
+            if latest.is_some_and(|l| l.id == object.id) {
+                states.insert(name, report.status.clone());
+            } else {
+                states.entry(name).or_insert_with(|| PENDING.to_string());
+            }
+        }
+    }
+    WaitSnapshot {
+        revision: latest.map(|l| l.sequence_id),
+        deletion: latest.is_some_and(|l| l.is_deletion_marker),
+        revision_age_secs: latest
+            .map(|l| (now - l.submitted_at).num_seconds())
+            .unwrap_or(0),
+        agents: states,
+    }
+}
+
+/// Decide what a snapshot means. `grace_secs` is how long after a revision
+/// the wait accepts that no agent has reported.
+pub fn wait_verdict(stack: &str, s: &WaitSnapshot, grace_secs: i64) -> WaitVerdict {
+    let Some(revision) = s.revision else {
+        return WaitVerdict::Failed(format!(
+            "stack \"{stack}\" has no revision: nothing has been pushed to it"
+        ));
+    };
+    if s.deletion {
+        return WaitVerdict::Failed(format!(
+            "the latest revision of stack \"{stack}\" (sequence {revision}) is a deletion \
+             marker. The stack cannot become healthy"
+        ));
+    }
+    if s.agents.is_empty() {
+        if s.revision_age_secs >= grace_secs {
+            return WaitVerdict::Failed(format!(
+                "no agent has stack \"{stack}\": no agent reported on it in {} seconds after \
+                 revision {revision}. Target an agent or match a label",
+                s.revision_age_secs
+            ));
+        }
+        return WaitVerdict::Waiting;
+    }
+    let bad: Vec<String> = s
+        .agents
+        .iter()
+        .filter(|(_, state)| *state == "degraded" || *state == "failing")
+        .map(|(name, state)| format!("{name} ({state})"))
+        .collect();
+    if !bad.is_empty() {
+        return WaitVerdict::Failed(format!(
+            "stack \"{stack}\" is not healthy at revision {revision}: {}",
+            bad.join(", ")
+        ));
+    }
+    if s.agents.values().all(|state| state == "healthy") {
+        WaitVerdict::Healthy
+    } else {
+        WaitVerdict::Waiting
+    }
+}
+
+/// The lines to print for the changes from `prev` to `cur`: one line for a
+/// new revision, one for each agent whose state changed.
+pub fn wait_change_lines(prev: Option<&WaitSnapshot>, cur: &WaitSnapshot) -> Vec<String> {
+    let mut lines = Vec::new();
+    let Some(revision) = cur.revision else {
+        return lines;
+    };
+    if prev.and_then(|p| p.revision) != Some(revision) {
+        lines.push(format!("latest revision: sequence {revision}"));
+    }
+    if cur.agents.is_empty() && prev.is_none_or(|p| !p.agents.is_empty()) {
+        lines.push("no agent has reported on the stack yet".to_string());
+    }
+    for (name, state) in &cur.agents {
+        if prev.and_then(|p| p.agents.get(name)) == Some(state) {
+            continue;
+        }
+        if state == PENDING {
+            lines.push(format!(
+                "agent \"{name}\": no report on revision {revision} yet"
+            ));
+        } else {
+            lines.push(format!("agent \"{name}\": {state} at revision {revision}"));
+        }
+    }
+    lines
+}
+
+/// The agents that are not healthy, for the timeout message.
+fn not_healthy(s: &WaitSnapshot) -> String {
+    let rest: Vec<String> = s
+        .agents
+        .iter()
+        .filter(|(_, state)| *state != "healthy")
+        .map(|(name, state)| format!("{name} ({state})"))
+        .collect();
+    if s.agents.is_empty() {
+        "No agent has reported on the stack.".to_string()
+    } else {
+        format!("Not healthy: {}.", rest.join(", "))
+    }
+}
+
+/// Read the stack with `read` until the verdict is final or the timeout
+/// ends. `print` gets each line of change.
+pub async fn wait_for_stack<F, Fut>(
+    stack: &str,
+    mut read: F,
+    interval: std::time::Duration,
+    timeout: Option<std::time::Duration>,
+    grace_secs: i64,
+    mut print: impl FnMut(&str),
+) -> Result<WaitOutcome, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<WaitSnapshot, String>>,
+{
+    let start = tokio::time::Instant::now();
+    let mut prev: Option<WaitSnapshot> = None;
+    loop {
+        let snap = read().await?;
+        for line in wait_change_lines(prev.as_ref(), &snap) {
+            print(&line);
+        }
+        match wait_verdict(stack, &snap, grace_secs) {
+            WaitVerdict::Healthy => {
+                let names: Vec<&str> = snap.agents.keys().map(String::as_str).collect();
+                return Ok(WaitOutcome::Healthy(format!(
+                    "stack \"{stack}\" is healthy at revision {} on each agent: {}",
+                    snap.revision.unwrap_or_default(),
+                    names.join(", ")
+                )));
+            }
+            WaitVerdict::Failed(message) => return Ok(WaitOutcome::Failed(message)),
+            WaitVerdict::Waiting => {}
+        }
+        let mut pause = interval;
+        if let Some(limit) = timeout {
+            let elapsed = start.elapsed();
+            if elapsed >= limit {
+                return Ok(WaitOutcome::TimedOut(format!(
+                    "timed out after {} seconds: stack \"{stack}\" is not healthy at revision {}. {}",
+                    limit.as_secs(),
+                    snap.revision.unwrap_or_default(),
+                    not_healthy(&snap)
+                )));
+            }
+            pause = pause.min(limit - elapsed);
+        }
+        prev = Some(snap);
+        tokio::time::sleep(pause).await;
+    }
+}
+
+/// `brokkr stack status --wait`: exit 0 when healthy, 1 when not, 124 on
+/// timeout.
+async fn wait_status(
+    client: &BrokkrClient,
+    stack: &brokkr_client::types::Stack,
+    args: &StackStatusArgs,
+) -> Result<(), String> {
+    println!(
+        "waiting for stack \"{}\" ({}) to be healthy on each agent",
+        stack.name, stack.id
+    );
+    let id = stack.id;
+    let read = move || async move {
+        let objects = client
+            .list_deployment_objects(id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let health = client.stack_health(id).await.map_err(|e| e.to_string())?;
+        let agents = client.list_agents().await.map_err(|e| e.to_string())?;
+        Ok(wait_snapshot(
+            &objects,
+            &health,
+            &agents,
+            chrono::Utc::now(),
+        ))
+    };
+    let outcome = wait_for_stack(
+        &stack.name,
+        read,
+        std::time::Duration::from_secs(args.interval),
+        args.timeout.map(std::time::Duration::from_secs),
+        NO_AGENT_GRACE_SECS,
+        |line| println!("{line}"),
+    )
+    .await?;
+    match outcome {
+        WaitOutcome::Healthy(message) => {
+            println!("{message}");
+            Ok(())
+        }
+        WaitOutcome::Failed(message) => Err(message),
+        WaitOutcome::TimedOut(message) => {
+            eprintln!("error: {message}");
+            std::process::exit(EXIT_TIMED_OUT.into());
+        }
+    }
+}
+
 fn join_labels(mut labels: Vec<String>) -> String {
     if labels.is_empty() {
         return "-".to_string();
@@ -653,6 +974,354 @@ mod tests {
     }
 
     use super::*;
+
+    // ---- stack status --wait (BROKKR-T-0422) ----
+
+    use brokkr_client::types::{
+        Agent, AgentHealthReport, DeploymentObject, DeploymentObjectHealthSummary,
+        StackHealthResponse,
+    };
+    use chrono::{Duration as ChronoDuration, Utc};
+    use std::collections::BTreeMap;
+    use uuid::Uuid;
+
+    fn agent(id: Uuid, name: &str) -> Agent {
+        let now = Utc::now();
+        Agent {
+            id,
+            name: name.to_string(),
+            cluster_name: "c".to_string(),
+            status: "ACTIVE".to_string(),
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+            k8s_api_latency_ms: None,
+            k8s_reachable: None,
+            k8s_reported_at: None,
+            last_heartbeat: None,
+        }
+    }
+
+    fn object(id: Uuid, sequence: i64, age_secs: i64, deletion: bool) -> DeploymentObject {
+        let now = Utc::now();
+        DeploymentObject {
+            id,
+            stack_id: Uuid::nil(),
+            sequence_id: sequence,
+            submitted_at: now - ChronoDuration::seconds(age_secs),
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+            is_deletion_marker: deletion,
+            yaml_content: String::new(),
+            yaml_checksum: String::new(),
+        }
+    }
+
+    /// The health response: for each deployment object, its reports as
+    /// (agent id, status).
+    fn health(per_object: &[(Uuid, &[(Uuid, &str)])]) -> StackHealthResponse {
+        StackHealthResponse {
+            stack_id: Uuid::nil(),
+            overall_status: "unknown".to_string(),
+            deployment_objects: per_object
+                .iter()
+                .map(|(id, reports)| DeploymentObjectHealthSummary {
+                    id: *id,
+                    status: "unknown".to_string(),
+                    healthy_agents: 0,
+                    degraded_agents: 0,
+                    failing_agents: 0,
+                    agents: reports
+                        .iter()
+                        .map(|(agent_id, status)| AgentHealthReport {
+                            agent_id: *agent_id,
+                            status: status.to_string(),
+                            checked_at: Utc::now(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
+
+    fn snap(revision: i64, agents: &[(&str, &str)]) -> WaitSnapshot {
+        WaitSnapshot {
+            revision: Some(revision),
+            deletion: false,
+            revision_age_secs: 0,
+            agents: agents
+                .iter()
+                .map(|(n, s)| (n.to_string(), s.to_string()))
+                .collect::<BTreeMap<_, _>>(),
+        }
+    }
+
+    #[test]
+    fn an_older_healthy_revision_does_not_count() {
+        // prod-1 is healthy on revision 1, and has no report on revision 2.
+        // prod-2 is healthy on revision 2.
+        let (a1, a2) = (Uuid::new_v4(), Uuid::new_v4());
+        let (old, new) = (Uuid::new_v4(), Uuid::new_v4());
+        let objects = [object(new, 2, 10, false), object(old, 1, 600, false)];
+        let h = health(&[
+            (old, &[(a1, "healthy"), (a2, "healthy")]),
+            (new, &[(a2, "healthy")]),
+        ]);
+        let s = wait_snapshot(
+            &objects,
+            &h,
+            &[agent(a1, "prod-1"), agent(a2, "prod-2")],
+            Utc::now(),
+        );
+        assert_eq!(s.revision, Some(2));
+        assert_eq!(s.agents["prod-1"], "pending");
+        assert_eq!(s.agents["prod-2"], "healthy");
+        assert_eq!(wait_verdict("payments", &s, 120), WaitVerdict::Waiting);
+
+        // prod-1 reports the new revision healthy: the stack is healthy.
+        let h = health(&[
+            (old, &[(a1, "healthy"), (a2, "healthy")]),
+            (new, &[(a1, "healthy"), (a2, "healthy")]),
+        ]);
+        let s = wait_snapshot(
+            &objects,
+            &h,
+            &[agent(a1, "prod-1"), agent(a2, "prod-2")],
+            Utc::now(),
+        );
+        assert_eq!(wait_verdict("payments", &s, 120), WaitVerdict::Healthy);
+    }
+
+    #[test]
+    fn an_unknown_agent_is_named_by_its_id() {
+        let a = Uuid::new_v4();
+        let o = Uuid::new_v4();
+        let s = wait_snapshot(
+            &[object(o, 1, 0, false)],
+            &health(&[(o, &[(a, "unknown")])]),
+            &[],
+            Utc::now(),
+        );
+        assert_eq!(s.agents[&a.to_string()], "unknown");
+    }
+
+    #[test]
+    fn two_agents_with_one_name_stay_apart() {
+        let (a1, a2) = (Uuid::new_v4(), Uuid::new_v4());
+        let o = Uuid::new_v4();
+        let s = wait_snapshot(
+            &[object(o, 1, 0, false)],
+            &health(&[(o, &[(a1, "healthy"), (a2, "failing")])]),
+            &[agent(a1, "prod"), agent(a2, "prod")],
+            Utc::now(),
+        );
+        assert_eq!(s.agents.len(), 2);
+        assert_eq!(s.agents[&format!("prod {a1}")], "healthy");
+        assert_eq!(s.agents[&format!("prod {a2}")], "failing");
+    }
+
+    #[test]
+    fn degraded_or_failing_fails_at_once_and_names_the_agents() {
+        let s = snap(
+            3,
+            &[
+                ("a", "healthy"),
+                ("b", "degraded"),
+                ("c", "failing"),
+                ("d", "pending"),
+            ],
+        );
+        match wait_verdict("payments", &s, 120) {
+            WaitVerdict::Failed(m) => {
+                assert!(m.contains("not healthy at revision 3"), "{m}");
+                assert!(m.contains("b (degraded)"), "{m}");
+                assert!(m.contains("c (failing)"), "{m}");
+                assert!(!m.contains("a (healthy)"), "{m}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn no_agent_waits_in_the_grace_then_fails() {
+        let mut s = snap(1, &[]);
+        s.revision_age_secs = 30;
+        assert_eq!(wait_verdict("payments", &s, 120), WaitVerdict::Waiting);
+        s.revision_age_secs = 121;
+        match wait_verdict("payments", &s, 120) {
+            WaitVerdict::Failed(m) => {
+                assert!(m.starts_with("no agent has stack \"payments\""), "{m}");
+                assert!(m.contains("Target an agent or match a label"), "{m}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn no_revision_and_a_deletion_marker_fail() {
+        let s = wait_snapshot(&[], &health(&[]), &[], Utc::now());
+        assert!(matches!(
+            wait_verdict("payments", &s, 120),
+            WaitVerdict::Failed(m) if m.contains("no revision")
+        ));
+        let o = Uuid::new_v4();
+        let s = wait_snapshot(&[object(o, 4, 0, true)], &health(&[]), &[], Utc::now());
+        assert!(matches!(
+            wait_verdict("payments", &s, 120),
+            WaitVerdict::Failed(m) if m.contains("deletion marker")
+        ));
+    }
+
+    #[test]
+    fn change_lines_print_only_what_changed() {
+        let first = snap(1, &[]);
+        assert_eq!(
+            wait_change_lines(None, &first),
+            vec![
+                "latest revision: sequence 1",
+                "no agent has reported on the stack yet"
+            ]
+        );
+        // The same state again prints nothing.
+        assert!(wait_change_lines(Some(&first), &first).is_empty());
+
+        let second = snap(1, &[("prod-1", "pending")]);
+        assert_eq!(
+            wait_change_lines(Some(&first), &second),
+            vec!["agent \"prod-1\": no report on revision 1 yet"]
+        );
+        let third = snap(1, &[("prod-1", "unknown")]);
+        assert_eq!(
+            wait_change_lines(Some(&second), &third),
+            vec!["agent \"prod-1\": unknown at revision 1"]
+        );
+        assert!(wait_change_lines(Some(&third), &third).is_empty());
+
+        // A new revision prints a line, and the agent's new state.
+        let fourth = snap(2, &[("prod-1", "pending")]);
+        assert_eq!(
+            wait_change_lines(Some(&third), &fourth),
+            vec![
+                "latest revision: sequence 2",
+                "agent \"prod-1\": no report on revision 2 yet"
+            ]
+        );
+    }
+
+    /// A reader that gives the snapshots in order, then the last one again.
+    fn reader(
+        snaps: Vec<WaitSnapshot>,
+    ) -> impl FnMut() -> std::future::Ready<Result<WaitSnapshot, String>> {
+        let mut i = 0;
+        move || {
+            let s = snaps[i.min(snaps.len() - 1)].clone();
+            i += 1;
+            std::future::ready(Ok(s))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_ends_healthy_and_prints_one_line_per_change() {
+        let snaps = vec![
+            snap(1, &[("prod-1", "pending")]),
+            snap(1, &[("prod-1", "pending")]),
+            snap(1, &[("prod-1", "unknown")]),
+            snap(1, &[("prod-1", "healthy")]),
+        ];
+        let mut lines = Vec::new();
+        let outcome = wait_for_stack(
+            "payments",
+            reader(snaps),
+            std::time::Duration::from_secs(5),
+            None,
+            120,
+            |l| lines.push(l.to_string()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            outcome,
+            WaitOutcome::Healthy(
+                "stack \"payments\" is healthy at revision 1 on each agent: prod-1".to_string()
+            )
+        );
+        assert_eq!(
+            lines,
+            vec![
+                "latest revision: sequence 1",
+                "agent \"prod-1\": no report on revision 1 yet",
+                "agent \"prod-1\": unknown at revision 1",
+                "agent \"prod-1\": healthy at revision 1",
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_times_out_and_names_the_agents_that_are_not_healthy() {
+        let start = tokio::time::Instant::now();
+        let outcome = wait_for_stack(
+            "payments",
+            reader(vec![snap(
+                1,
+                &[("prod-1", "healthy"), ("prod-2", "unknown")],
+            )]),
+            std::time::Duration::from_secs(5),
+            Some(std::time::Duration::from_secs(12)),
+            120,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        match outcome {
+            WaitOutcome::TimedOut(m) => {
+                assert!(m.starts_with("timed out after 12 seconds"), "{m}");
+                assert!(m.contains("prod-2 (unknown)"), "{m}");
+                assert!(!m.contains("prod-1"), "{m}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Reads at 0, 5, 10 and 12 seconds: the last read is at the timeout.
+        assert_eq!(start.elapsed(), std::time::Duration::from_secs(12));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_fails_at_once_on_a_degraded_report() {
+        let start = tokio::time::Instant::now();
+        let outcome = wait_for_stack(
+            "payments",
+            reader(vec![
+                snap(1, &[("prod-1", "pending")]),
+                snap(1, &[("prod-1", "degraded")]),
+            ]),
+            std::time::Duration::from_secs(5),
+            Some(std::time::Duration::from_secs(600)),
+            120,
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(&outcome, WaitOutcome::Failed(m) if m.contains("prod-1 (degraded)")),
+            "{outcome:?}"
+        );
+        assert_eq!(start.elapsed(), std::time::Duration::from_secs(5));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_error_ends_the_wait() {
+        let err = wait_for_stack(
+            "payments",
+            || std::future::ready(Err::<WaitSnapshot, String>("broker down".to_string())),
+            std::time::Duration::from_secs(5),
+            None,
+            120,
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, "broker down");
+    }
 
     #[test]
     fn label_must_be_key_value() {

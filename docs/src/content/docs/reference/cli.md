@@ -460,7 +460,7 @@ Every command that adds something is safe to run again. If the label or the targ
 | `brokkr stack label <STACK> <LABEL>` | admin or owning generator | Adds a label to the stack. |
 | `brokkr stack target <STACK> <AGENT>` | admin or owning generator | Sends the stack to the agent. |
 | `brokkr stack list` | admin or generator | Lists the stacks. |
-| `brokkr stack status <STACK>` | admin or owning generator | The latest revision, the agents that have the stack with their health, and the stack's health. |
+| `brokkr stack status <STACK> [--wait [--timeout SECONDS] [--interval SECONDS]]` | admin or owning generator | The latest revision, the agents that have the stack with their health, and the stack's health. With `--wait`, waits until the stack is healthy. |
 | `brokkr stack events <STACK> [--limit N]` | admin or owning generator | The retained Kubernetes events of the stack. |
 | `brokkr stack logs <STACK> [--limit N]` | admin or owning generator | The retained pod log lines of the stack. |
 | `brokkr stack delete <STACK>` | admin or owning generator | Deletes the stack; each agent that has it removes its resources on its next poll. |
@@ -600,6 +600,46 @@ prod-1  d1a2b3c4-...       healthy  2026-11-07T15:00:30+00:00
 ```
 
 Before any agent has reported, the table is replaced by one line that says so. This is `GET /api/v1/stacks/{id}/deployment-objects` and `GET /api/v1/stacks/{id}/health`; the generator that owns the stack may read both.
+
+##### Wait until the stack is healthy: `--wait`
+
+With `--wait`, the command waits until each agent that has the stack reports the latest revision healthy. It reads the status again after each interval and prints one line for each change, not one line for each read.
+
+```bash
+brokkr stack status payments --wait --timeout 600
+```
+
+```
+waiting for stack "payments" (a1b2c3d4-...) to be healthy on each agent
+latest revision: sequence 8
+agent "prod-1": no report on revision 8 yet
+agent "prod-1": healthy at revision 8
+stack "payments" is healthy at revision 8 on each agent: prod-1
+```
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--wait` | off | Wait until the stack is healthy. |
+| `--timeout <SECONDS>` | no limit | Stop the wait after this many seconds. Requires `--wait`. |
+| `--interval <SECONDS>` | `5` | The time between two reads. Requires `--wait`. |
+
+The rules:
+
+- The latest revision is the newest deployment object of the stack. An agent is healthy only when its report on the latest revision is `healthy`. A healthy report on an older revision does not count, so a wait after a new `brokkr apply` waits for the new revision.
+- The agents that have the stack are the agents that reported on one of its revisions. The broker does not tell a generator which agents must get a stack, so an agent that never reported is not in the wait.
+- When an agent reports the latest revision `degraded` or `failing`, the command stops at once. It does not wait for the timeout.
+- When no agent has reported on the stack, the command waits for 120 seconds after the latest revision was submitted. The agent reports health each 60 seconds by default. After that time, the command stops: no agent has the stack.
+- An agent reports `unknown` for a stack with no pods. Such a stack does not become healthy, and the wait ends at the timeout.
+- When the latest revision is a deletion marker or the stack has no revision, the command stops at once.
+
+Exit codes of `brokkr stack status --wait`:
+
+| Code | Meaning |
+|------|---------|
+| `0` | Each agent that has the stack reports the latest revision healthy. |
+| `1` | An agent reports the latest revision degraded or failing, no agent has the stack, the stack has no revision or its latest revision is a deletion marker, or an error occurred (for example, the broker is not available). The command prints `error: <message>` to stderr. The message names the agents that are not healthy. |
+| `124` | The timeout ended before the stack was healthy. The command prints `error: timed out after <N> seconds: ...` to stderr, with the agents that are not healthy and their state. |
+| `2` | A usage error, for example `--timeout` without `--wait`. |
 
 #### `brokkr stack events` and `brokkr stack logs`
 
