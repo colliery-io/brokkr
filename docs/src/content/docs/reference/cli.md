@@ -656,7 +656,8 @@ A work order runs one time: an agent applies its YAML and watches it to its end.
 | `--agent <NAME_OR_ID>` | An agent that can have the work order. Repeatable. |
 | `--label <LABEL>` | An agent with this label can have the work order. The form is `key:value`. Repeatable. |
 | `--annotation <KEY=VALUE>` | An agent with this annotation can have the work order. The form is `key=value`. Repeatable. |
-| `--claim-timeout <SECONDS>` | How long an agent can hold the work order. After this time the broker gives it to the queue again. The broker's default is 3600. |
+| `--claim-timeout <SECONDS>` | How long an agent can be silent. The agent renews its claim while the work runs. When the agent does not renew for this time, the broker gives the work order to the queue again. The broker's default is 3600. |
+| `--max-run <SECONDS>` | The longest time the work can run. After this time the agent stops and reports a failure. The Job continues in the cluster. Default: no limit. |
 | `--max-retries <N>` | How many times the broker tries again after a failure. The broker's default is 3. |
 | `--backoff <SECONDS>` | The base of the wait before a new try. The first new try waits 2 times this value. The wait doubles for each new try after that: 4 times, then 8 times. The broker's default is 60. |
 

@@ -17,7 +17,9 @@
       "next_retry_after": null,
       "last_error": null,
       "last_error_at": null,
-      "owner_generator_id": null
+      "owner_generator_id": null,
+      "renewed_at": null,
+      "max_run_seconds": null
     }
   },
   {

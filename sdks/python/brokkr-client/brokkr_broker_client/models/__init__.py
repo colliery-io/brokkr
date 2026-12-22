@@ -62,6 +62,7 @@ from .new_template_label import NewTemplateLabel
 from .pak_summary import PakSummary
 from .pending_webhook_delivery import PendingWebhookDelivery
 from .pod_log_history_response import PodLogHistoryResponse
+from .renew_work_order_claim_request import RenewWorkOrderClaimRequest
 from .resource_health import ResourceHealth
 from .retention_info import RetentionInfo
 from .stack import Stack
@@ -150,6 +151,7 @@ __all__ = (
     "PakSummary",
     "PendingWebhookDelivery",
     "PodLogHistoryResponse",
+    "RenewWorkOrderClaimRequest",
     "ResourceHealth",
     "RetentionInfo",
     "Stack",

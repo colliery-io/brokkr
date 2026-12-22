@@ -87,7 +87,7 @@ type: custom
 owner: team-robin
 created: 2026-11-14T16:17:40.642061+00:00
 status: CLAIMED. agent "prod-1" runs it, since 2026-11-14T16:17:50.653204+00:00.
-The agent can hold it for 3600 seconds.
+The agent loses it when it is silent for 3600 seconds.
 To see the lines of its pods, run: brokkr work-order logs <work-order-1>
 ```
 
@@ -327,15 +327,18 @@ error: work order <work-order-1> has ended (COMPLETED). A work order that ended 
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--claim-timeout <SECONDS>` | 3600 | How long an agent can hold the work order. The agent watches the Job for this time, less 10% (and never less than 60 seconds less). A Job that still runs at the end of that window ends the work order with a failure, and the Job continues in the cluster. |
+| `--claim-timeout <SECONDS>` | 3600 | How long an agent can be silent. The agent renews its claim while the Job runs. When the agent stops and does not renew for this time, the broker gives the work order to the queue again. |
+| `--max-run <SECONDS>` | none | The longest time the Job can run. At this time the agent stops the watch and ends the work order with a failure. The Job continues in the cluster. Without this flag, the agent watches the Job until it ends. |
 | `--max-retries <N>` | 3 | How many times the broker tries again after a failure that can be tried again, for example an apply that failed. A Job that ran and failed is not tried again. |
 | `--backoff <SECONDS>` | 60 | The base of the wait before a new try. The first new try waits 2 × this value, and the wait doubles for each new try. |
 
-For a Job that runs for 2 hours, give it a longer claim timeout:
+A Job that runs for 2 hours needs no long claim timeout: the agent renews its claim. To stop the watch after 3 hours, set a maximum run time:
 
 ```bash
-brokkr work-order create -f long-job.yaml --agent prod-1 --claim-timeout 9000
+brokkr work-order create -f long-job.yaml --agent prod-1 --max-run 10800
 ```
+
+A broker that is older than claim renewal cannot renew a claim. With such a broker, the agent watches the Job for the claim timeout, less 10% (and never less than 60 seconds less). Then give a long Job a longer claim timeout, for example `--claim-timeout 9000` for 2 hours.
 
 See [Timing](../../reference/work-orders/#timing) for each number.
 

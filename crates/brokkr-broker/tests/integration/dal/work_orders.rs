@@ -1751,3 +1751,242 @@ fn test_agents_reached_of_a_generator_work_order_are_registered_agents() {
         both
     );
 }
+
+// =========================================================================
+// CLAIM RENEWAL AND STALE CLAIMS (BROKKR-T-0424)
+// =========================================================================
+
+/// Moves the claim times of a work order into the past, as if `claimed_ago`
+/// and `renewed_ago` seconds had passed. `None` leaves `renewed_at` NULL.
+fn age_claim(fixture: &TestFixture, id: Uuid, claimed_ago: i64, renewed_ago: Option<i64>) {
+    use diesel::prelude::*;
+    let conn = &mut fixture.dal.conn().expect("get db connection");
+    diesel::sql_query(
+        "UPDATE work_orders
+         SET claimed_at = NOW() - make_interval(secs => $2),
+             renewed_at = CASE WHEN $3 IS NULL THEN NULL
+                               ELSE NOW() - make_interval(secs => $3) END
+         WHERE id = $1",
+    )
+    .bind::<diesel::sql_types::Uuid, _>(id)
+    .bind::<diesel::sql_types::Double, _>(claimed_ago as f64)
+    .bind::<diesel::sql_types::Nullable<diesel::sql_types::Double>, _>(
+        renewed_ago.map(|s| s as f64),
+    )
+    .execute(conn)
+    .expect("age the claim");
+}
+
+/// A claimed work order with a 60 second claim timeout.
+fn claimed_work_order(fixture: &TestFixture, agent_id: Uuid) -> WorkOrder {
+    let new_wo = NewWorkOrder::new(
+        "custom".to_string(),
+        "yaml".to_string(),
+        None,
+        None,
+        Some(60),
+    )
+    .expect("new work order");
+    let work_order = fixture
+        .dal
+        .work_orders()
+        .create(&new_wo)
+        .expect("create work order");
+    fixture.create_test_work_order_target(work_order.id, agent_id);
+    fixture
+        .dal
+        .work_orders()
+        .claim(work_order.id, agent_id)
+        .expect("claim work order")
+}
+
+fn status_of(fixture: &TestFixture, id: Uuid) -> WorkOrder {
+    fixture
+        .dal
+        .work_orders()
+        .get(id)
+        .expect("get work order")
+        .expect("work order exists")
+}
+
+#[test]
+fn test_renew_sets_renewed_at_and_keeps_claimed_at() {
+    let fixture = TestFixture::new();
+    let agent = fixture.create_test_agent("Agent".to_string(), "Cluster".to_string());
+    let claimed = claimed_work_order(&fixture, agent.id);
+    assert!(claimed.renewed_at.is_none());
+
+    let renewed = fixture
+        .dal
+        .work_orders()
+        .renew(claimed.id, agent.id)
+        .expect("renew the claim");
+    assert_eq!(renewed.status, WORK_ORDER_STATUS_CLAIMED);
+    assert_eq!(renewed.claimed_by, Some(agent.id));
+    assert_eq!(renewed.claimed_at, claimed.claimed_at);
+    assert!(renewed.renewed_at.is_some());
+}
+
+#[test]
+fn test_renewed_claim_outlives_the_claim_timeout() {
+    // A Job runs longer than the claim timeout: the agent renews, so the
+    // claim stays.
+    let fixture = TestFixture::new();
+    let agent = fixture.create_test_agent("Agent".to_string(), "Cluster".to_string());
+    let claimed = claimed_work_order(&fixture, agent.id);
+
+    // Claimed 10 minutes ago (timeout 60s), renewed 20 seconds ago.
+    age_claim(&fixture, claimed.id, 600, Some(20));
+    fixture
+        .dal
+        .work_orders()
+        .process_stale_claims()
+        .expect("process stale claims");
+
+    let after = status_of(&fixture, claimed.id);
+    assert_eq!(after.status, WORK_ORDER_STATUS_CLAIMED);
+    assert_eq!(after.claimed_by, Some(agent.id));
+}
+
+#[test]
+fn test_claim_that_stops_renewing_returns_to_pending_after_one_timeout() {
+    let fixture = TestFixture::new();
+    let agent = fixture.create_test_agent("Agent".to_string(), "Cluster".to_string());
+    let claimed = claimed_work_order(&fixture, agent.id);
+
+    // The last renewal is older than the 60s claim timeout.
+    age_claim(&fixture, claimed.id, 600, Some(61));
+    fixture
+        .dal
+        .work_orders()
+        .process_stale_claims()
+        .expect("process stale claims");
+
+    let after = status_of(&fixture, claimed.id);
+    assert_eq!(after.status, WORK_ORDER_STATUS_PENDING);
+    assert!(after.claimed_by.is_none());
+    assert!(after.claimed_at.is_none());
+    assert!(after.renewed_at.is_none());
+}
+
+#[test]
+fn test_claim_never_renewed_keeps_the_old_stale_rule() {
+    // An agent older than BROKKR-T-0424 never renews: renewed_at stays NULL
+    // and the claim is stale at claimed_at + claim_timeout_seconds.
+    let fixture = TestFixture::new();
+    let agent = fixture.create_test_agent("Agent".to_string(), "Cluster".to_string());
+
+    let fresh = claimed_work_order(&fixture, agent.id);
+    age_claim(&fixture, fresh.id, 30, None);
+    let stale = claimed_work_order(&fixture, agent.id);
+    age_claim(&fixture, stale.id, 61, None);
+
+    fixture
+        .dal
+        .work_orders()
+        .process_stale_claims()
+        .expect("process stale claims");
+
+    assert_eq!(
+        status_of(&fixture, fresh.id).status,
+        WORK_ORDER_STATUS_CLAIMED
+    );
+    assert_eq!(
+        status_of(&fixture, stale.id).status,
+        WORK_ORDER_STATUS_PENDING
+    );
+}
+
+#[test]
+fn test_renew_by_an_agent_that_lost_the_claim_is_refused() {
+    use brokkr_broker::dal::work_orders::RenewError;
+    let fixture = TestFixture::new();
+    let agent1 = fixture.create_test_agent("Agent 1".to_string(), "Cluster".to_string());
+    let agent2 = fixture.create_test_agent("Agent 2".to_string(), "Cluster".to_string());
+    let claimed = claimed_work_order(&fixture, agent1.id);
+    fixture.create_test_work_order_target(claimed.id, agent2.id);
+
+    // Another agent cannot renew a claim it does not hold.
+    assert!(matches!(
+        fixture.dal.work_orders().renew(claimed.id, agent2.id),
+        Err(RenewError::ClaimLost)
+    ));
+
+    // The claim lapses: the row is PENDING, and agent 1 cannot renew it.
+    age_claim(&fixture, claimed.id, 120, None);
+    fixture
+        .dal
+        .work_orders()
+        .process_stale_claims()
+        .expect("process stale claims");
+    assert!(matches!(
+        fixture.dal.work_orders().renew(claimed.id, agent1.id),
+        Err(RenewError::ClaimLost)
+    ));
+
+    // Agent 2 claims it: agent 1 still cannot renew, agent 2 can.
+    fixture
+        .dal
+        .work_orders()
+        .claim(claimed.id, agent2.id)
+        .expect("agent 2 claims");
+    assert!(matches!(
+        fixture.dal.work_orders().renew(claimed.id, agent1.id),
+        Err(RenewError::ClaimLost)
+    ));
+    fixture
+        .dal
+        .work_orders()
+        .renew(claimed.id, agent2.id)
+        .expect("agent 2 renews");
+}
+
+#[test]
+fn test_renew_of_an_unknown_work_order_is_not_found() {
+    use brokkr_broker::dal::work_orders::RenewError;
+    let fixture = TestFixture::new();
+    let agent = fixture.create_test_agent("Agent".to_string(), "Cluster".to_string());
+    assert!(matches!(
+        fixture.dal.work_orders().renew(Uuid::new_v4(), agent.id),
+        Err(RenewError::NotFound)
+    ));
+}
+
+#[test]
+fn test_a_new_claim_clears_an_old_renewal() {
+    // A renewal of an earlier claim must not shorten the next claim.
+    let fixture = TestFixture::new();
+    let agent = fixture.create_test_agent("Agent".to_string(), "Cluster".to_string());
+    let claimed = claimed_work_order(&fixture, agent.id);
+    fixture
+        .dal
+        .work_orders()
+        .renew(claimed.id, agent.id)
+        .expect("renew");
+    fixture
+        .dal
+        .work_orders()
+        .release(claimed.id, agent.id)
+        .expect("release");
+    let again = fixture
+        .dal
+        .work_orders()
+        .claim(claimed.id, agent.id)
+        .expect("claim again");
+    assert!(again.renewed_at.is_none());
+}
+
+#[test]
+fn test_max_run_seconds_is_stored() {
+    let fixture = TestFixture::new();
+    let new_wo = NewWorkOrder::new("custom".to_string(), "yaml".to_string(), None, None, None)
+        .expect("new work order")
+        .with_max_run_seconds(Some(7200))
+        .expect("max run");
+    let work_order = fixture
+        .dal
+        .work_orders()
+        .create(&new_wo)
+        .expect("create work order");
+    assert_eq!(work_order.max_run_seconds, Some(7200));
+}

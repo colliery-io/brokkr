@@ -69,7 +69,7 @@ Container image builds using Shipwright. The `yaml_content` should contain a Shi
 
 The agent watches the resulting BuildRun to a terminal state, so success means the image was built.
 
-The watch has a limit: the smaller of 15 minutes and the window from `claim_timeout_seconds` (10% less, minimum 60 seconds less, as for a Job). A BuildRun that is still running at the end of the window fails the work order terminally. The work order is not retried, and the agent does not cancel the BuildRun.
+The watch has a limit: 15 minutes, or `max_run_seconds` when that is shorter. When the broker cannot renew claims, the window from `claim_timeout_seconds` (10% less, minimum 60 seconds less, as for a Job) is also a limit. A BuildRun that is still running at the end of the window fails the work order terminally. The work order is not retried, and the agent does not cancel the BuildRun.
 
 See [Container Builds with Shipwright](../../how-to/shipwright-builds/) for details.
 
@@ -87,7 +87,9 @@ Completion depends on what the work order contains:
 Additional constraints on the Job path:
 
 - Each watched Job must have an explicit `metadata.name`. `generateName` is not supported and fails the work order terminally.
-- The watch is bounded by a budget derived from `claim_timeout_seconds`, held back by 10% (minimum 60 seconds) so the watch cannot outlive the claim. A Job still running when the budget expires fails the work order terminally rather than being retried, because a retry would re-dispatch the order while the original Job is still executing.
+- While the agent renews its claim, only `max_run_seconds` bounds the watch. Without `max_run_seconds`, the agent watches the Job until it ends.
+- When the broker cannot renew claims (an older broker), the watch is bounded by a budget derived from `claim_timeout_seconds`, held back by 10% (minimum 60 seconds) so the watch cannot outlive the claim.
+- A Job still running at `max_run_seconds` or at the end of the budget fails the work order terminally rather than being retried, because a retry would re-dispatch the order while the original Job is still executing.
 - A Job that is deleted before reaching a terminal state fails the work order terminally; its outcome is unknown.
 
 ## API Reference
@@ -102,7 +104,7 @@ Additional constraints on the Job path:
 | `DELETE /work-orders/{id}` | Yes | Only if it owns the work order | No |
 | `GET /work-order-log` | Each entry | The entries of the work orders it owned | No |
 | `GET /work-order-log/{id}` | Yes | Only if it owned the work order | No |
-| `GET /agents/{id}/work-orders/pending`, claim, complete | Yes | No | The agent itself |
+| `GET /agents/{id}/work-orders/pending`, claim, renew, complete | Yes | No | The agent itself |
 
 A generator that asks for a work order of another generator, or of an admin, gets `403 work_order_not_owned`. This is also the answer when the admin's work order targets the generator's own agents. An agent PAK on a route for people gets `403 work_order_access_denied`.
 
@@ -121,6 +123,7 @@ Content-Type: application/json
   "max_retries": 3,
   "backoff_seconds": 60,
   "claim_timeout_seconds": 3600,
+  "max_run_seconds": 7200,
   "targeting": {
     "labels": ["env:dev"],
     "annotations": {"capability": "builder"}
@@ -136,7 +139,8 @@ Content-Type: application/json
 | `yaml_content` | string | Yes | - | YAML content for the work |
 | `max_retries` | integer | No | 3 | Maximum retry attempts |
 | `backoff_seconds` | integer | No | 60 | Base backoff for exponential retry |
-| `claim_timeout_seconds` | integer | No | 3600 | Seconds before claimed work is considered stale |
+| `claim_timeout_seconds` | integer | No | 3600 | Seconds that the agent can be silent. When the agent does not renew its claim for this time, the claim is stale |
+| `max_run_seconds` | integer | No | none | The longest run, in seconds. At this time the agent stops the watch and reports a failure that is not retried. Must be more than 0 |
 | `targeting` | object | Yes | - | Targeting configuration |
 | `targeting.agent_ids` | array | No | - | Direct agent UUIDs |
 | `targeting.labels` | array | No | - | Agent labels to match |
@@ -194,6 +198,29 @@ Content-Type: application/json
 ```
 
 Atomically claims the work order. Returns 404 Not Found if the work order does not exist or is not in a claimable state.
+
+### Renew Claim (Agent)
+
+```bash
+POST /api/v1/work-orders/:id/renew
+Authorization: Bearer <agent-pak>
+Content-Type: application/json
+
+{
+  "agent_id": "<agent-uuid>"
+}
+```
+
+Renews the claim of the agent. The broker sets `renewed_at` to the current time, and the claim timeout starts again. The agent renews every third of `claim_timeout_seconds` while the work runs (see [Stale Claim Detection](#stale-claim-detection)).
+
+| Status | Meaning | What the agent does |
+|--------|---------|---------------------|
+| 200 | The agent holds the claim. The body is the work order | Continues |
+| 403 | The agent PAK does not match `agent_id` | Tries again at the next interval |
+| 404 `work_order_not_found` | The work order ended or was deleted | Stops the watch. Reports nothing |
+| 409 `work_order_claim_lost` | The work order is `PENDING` or `RETRY_PENDING` again, or another agent holds the claim | Stops the watch. Reports nothing |
+
+The first renewal comes immediately after the claim. A 404 to the first renewal tells the agent that the broker has no renew route (an older broker). The agent then uses the fixed watch window below `claim_timeout_seconds`.
 
 ### Complete Work Order (Agent)
 
@@ -311,8 +338,11 @@ Each number that decides when a work order runs, how long it can run, and when B
 | Start | No start time and no schedule. A work order can be claimed as soon as it exists | Not configurable |
 | Time until an agent claims it | The agent's next poll: 10 seconds by default. At creation the broker also sends a WebSocket message to each connected agent that the work order reaches, and the agent then polls | `agent.polling_interval` in the agent configuration |
 | Expiry of a work order that waits | None. A `PENDING` work order waits until an agent claims it or someone deletes it | Not configurable |
-| Claim timeout | `claim_timeout_seconds`, default 3600. After this time the broker releases the claim | Per work order, at creation (`--claim-timeout` in the CLI) |
-| Watch window of a `custom` Job | The claim timeout, less 10% and never less than 60 seconds less. 3240 seconds at the default | Follows `claim_timeout_seconds` |
+| Claim timeout | `claim_timeout_seconds`, default 3600. When the agent does not renew for this time, the broker releases the claim | Per work order, at creation (`--claim-timeout` in the CLI) |
+| Claim renewal | Every third of the claim timeout, at least every second. 1200 seconds at the default | Follows `claim_timeout_seconds` |
+| Maximum run time | `max_run_seconds`, no default. At this time the agent stops the watch and reports a failure | Per work order, at creation (`--max-run` in the CLI) |
+| Watch window of a `custom` Job | `max_run_seconds`, or no limit. With a broker that cannot renew claims: the claim timeout, less 10% and never less than 60 seconds less (3240 seconds at the default) | Follows `max_run_seconds` and the broker |
+| Failed renewals before the agent stops | The claim timeout, less 10% and never less than 60 seconds less | Follows `claim_timeout_seconds` |
 | Watch window of a `build` | The same window, but never more than 900 seconds (15 minutes) | The 900 seconds are a constant of the agent |
 | Retries | `max_retries`, default 3 | Per work order, at creation (`--max-retries`) |
 | Wait before a retry | `backoff_seconds`, default 60, times 2 for each try so far. The first retry waits 2 × `backoff_seconds`, the second 4 ×, the third 8 × | Per work order, at creation (`--backoff`) |
@@ -344,14 +374,15 @@ next_retry_after = now + (backoff_seconds * 2^retry_count)
 
 ## Stale Claim Detection
 
-The broker runs a background job every 10 seconds to detect and recover stale claims. A claim is considered stale when an agent has held a work order for longer than `claim_timeout_seconds` without completing it.
+The broker runs a background job every 10 seconds to detect and recover stale claims. A claim is stale when the agent did not renew it for longer than `claim_timeout_seconds`.
 
 When a stale claim is detected:
 
-1. The work order's `claimed_at` timestamp is compared against the current time
+1. The later of the work order's `claimed_at` and `renewed_at` timestamps is compared against the current time. An agent that never renews leaves `renewed_at` empty, so `claimed_at` is used
 2. If the elapsed time exceeds `claim_timeout_seconds`, the claim is released
 3. The work order status returns to `PENDING`
-4. The `claimed_by` and `claimed_at` fields are cleared, allowing any eligible agent to claim it
+4. The `claimed_by`, `claimed_at` and `renewed_at` fields are cleared, allowing any eligible agent to claim it
+5. The agent that lost the claim gets 409 on its next renewal. It stops the watch and does not report a result. The broker refuses a result from it with 403
 
 Reclamation does not increment `retry_count`; a stale claim does not count as a failed attempt.
 
@@ -359,9 +390,9 @@ This mechanism handles several failure scenarios:
 
 - **Agent crashes**: If an agent crashes mid-execution, the work order becomes claimable again
 - **Network partitions**: If an agent loses connectivity, work doesn't remain stuck indefinitely
-- **Slow operations**: Legitimate long-running operations should set an appropriate `claim_timeout_seconds` value
+- **Slow operations**: The agent renews its claim, so a long Job needs no long `claim_timeout_seconds`. Set `max_run_seconds` to limit the run
 
-The default `claim_timeout_seconds` is 3600 (1 hour). For a long `custom` Job, increase this value in the work order creation request: the Job watch window grows with it. A `build` cannot run longer than 15 minutes, whatever the claim timeout. A claim timeout below 1000 seconds makes the build window shorter than 15 minutes (see [Build](#build-build)).
+The default `claim_timeout_seconds` is 3600 (1 hour). A shorter claim timeout gives a work order back sooner when its agent stops. It must be longer than a broker outage that you expect: an agent that cannot renew for the claim timeout less 10% stops the watch and reports a failure. With a broker that cannot renew claims, the Job watch window follows the claim timeout, as before claim renewal. A `build` cannot run longer than 15 minutes, whatever the claim timeout. A claim timeout below 1000 seconds makes the build window shorter than 15 minutes (see [Build](#build-build)).
 
 ## Example: Container Build
 

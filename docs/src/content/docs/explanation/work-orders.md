@@ -61,8 +61,31 @@ The `retryable` flag on completion is set by the agent, not the broker. This is 
 If an agent claims a work order but crashes before completing it, the work order would be stuck in `CLAIMED` forever. The broker's maintenance task detects stale claims:
 
 - Each work order has a `claim_timeout_seconds` (default: 3600 = 1 hour)
-- If a claimed work order exceeds its timeout, it's released back to `PENDING`
+- The agent renews its claim while the work runs. Each renewal starts the claim timeout again.
+- If the agent does not renew for `claim_timeout_seconds`, the broker releases the claim back to `PENDING`
 - The maintenance task runs every 10 seconds
+
+Thus the claim timeout is the time that an agent can be silent. It is not the length of the run.
+
+### Claim Renewal
+
+A claim is a lease that the agent renews. The agent sends `POST /api/v1/work-orders/{id}/renew` every third of `claim_timeout_seconds` (at the 3600-second default, every 20 minutes). The broker records the time in `renewed_at`. A claim is stale when the later of `claimed_at` and `renewed_at` is older than `claim_timeout_seconds`.
+
+The agent sends the first renewal immediately after the claim, before it applies the YAML. The answer tells the agent what to do:
+
+- **200**: the broker can renew claims. The agent renews while the work runs.
+- **404**: the broker is older and has no renew route. The agent uses the fixed watch window below `claim_timeout_seconds` (see [The watch window when the broker cannot renew](#the-watch-window-when-the-broker-cannot-renew)).
+- **409**: the agent does not hold the claim. The agent applies nothing and reports nothing.
+
+During the run, a 409 or a 404 means that the agent lost the claim: the broker released it, or another agent has it, or the work order was deleted. The agent stops the watch immediately and does not report a result. The broker also refuses a result from an agent that does not hold the claim (`403`). This prevents two results for one work order. The Job that the agent started is not removed: if the claim lapsed, another agent can claim the work order and start the Job again. Set `claim_timeout_seconds` long enough for a short broker outage.
+
+The agent tries a failed renewal again at the next interval. If no renewal succeeds for `claim_timeout_seconds` less 10% (never less than 60 seconds less), the agent stops the watch before the broker can release the claim. It reports a failure that is not retried. The Job continues in the cluster.
+
+An agent that is older than claim renewal never renews. Its claims lapse at `claimed_at + claim_timeout_seconds`, as before.
+
+### Maximum Run Time
+
+A work order can set `max_run_seconds` (`--max-run` in the CLI). When the work runs for this time, the agent stops the watch and reports a failure that is not retried. The agent does not cancel the Job. Without `max_run_seconds`, a Job can run for as long as the agent renews its claim.
 
 ## Work Orders for a Generator
 
@@ -143,7 +166,7 @@ Shipwright provides a Kubernetes-native build abstraction:
 - **Strategy flexibility** — swap between Buildah, Kaniko, ko, S2I without changing build definitions
 - **Build caching** — strategies can cache layers for faster rebuilds
 
-The agent watches a BuildRun for a limited time. The limit is the smaller of two values: 15 minutes, and the watch window that the work order's `claim_timeout_seconds` gives (the same window as for a Job, see [The watch window, and why it is bounded](#the-watch-window-and-why-it-is-bounded)). Thus a short claim timeout makes the build window shorter, but a long claim timeout cannot make it longer than 15 minutes. The 15-minute limit is a compile-time constant in the agent. You cannot change it at runtime.
+The agent watches a BuildRun for a limited time. The limit is 15 minutes, or `max_run_seconds` when that is shorter. When the broker cannot renew claims, the watch window that `claim_timeout_seconds` gives is also a limit (the same window as for a Job, see [The watch window when the broker cannot renew](#the-watch-window-when-the-broker-cannot-renew)). A long claim timeout cannot make the window longer than 15 minutes. The 15-minute limit is a compile-time constant in the agent. You cannot change it at runtime.
 
 If the BuildRun is still running at the end of the window, the agent fails the work order and does not retry it. The agent does not cancel the BuildRun. The result message says that the BuildRun did not finish in the window, and that its final outcome is unknown to Brokkr. It does not say that the build failed. A retry is not safe: it would start a second BuildRun while the first one still runs.
 
@@ -184,15 +207,19 @@ Ongoing health of continuously-running resources is a different question with a 
 
 Note that the terminal *condition* is the signal, not the `succeeded`/`failed` pod counters. A Job with a `backoffLimit` above zero shows `failed: 1` while it is still retrying and may yet succeed; only the condition means the Job is finished.
 
-### The watch window, and why it is bounded
+### The watch window
 
-The agent cannot watch a Job forever. The broker releases a claim once `claim_timeout_seconds` has elapsed (see [Stale Claim Detection](#stale-claim-detection)), and a watch that outlived its claim would get the work order handed to a second agent while the first Job was still running — your migration, twice.
+While the agent renews its claim, the claim cannot lapse, and only `max_run_seconds` limits the watch of a Job (see [Maximum Run Time](#maximum-run-time)).
 
-So the watch window is derived from the work order's own `claim_timeout_seconds`, minus a safety margin of 10% (never less than 60 seconds) covering the apply, the poll interval, the completion report, and broker/agent clock skew. At the 3600-second default that is a 54-minute window. Raising `claim_timeout_seconds` on the work order raises the window with it; there is no separate knob and no fixed constant to tune.
+### The watch window when the broker cannot renew
 
-If the window runs out with the Job still going, the work order is completed with `success: false` — but the result message says the Job *did not finish within the window*, explicitly distinct from the message for a Job that *ran and failed*. These are different operator situations: in the timeout case the Job is still running in the cluster, Brokkr did not cancel it, and its final outcome is unknown to Brokkr. Neither outcome is marked retryable, because re-dispatching a work order whose Job may still be running is the failure mode the bounded window exists to prevent.
+A broker that is older than claim renewal releases a claim once `claim_timeout_seconds` has elapsed (see [Stale Claim Detection](#stale-claim-detection)). A watch that outlived its claim would get the work order handed to a second agent while the first Job was still running — your migration, twice.
 
-> **Contrast with builds:** the build path also watches to completion, with the same window from `claim_timeout_seconds`, but never longer than 15 minutes. It watches a Shipwright `BuildRun`'s `Succeeded` condition, and it monitors exactly one resource — the BuildRun it created. When its window runs out, it also fails the work order without a retry and does not cancel the BuildRun. The custom path monitors whichever applied objects happen to be Jobs, with no 15-minute limit, and applies everything else without waiting.
+So, with such a broker, the watch window is derived from the work order's own `claim_timeout_seconds`, minus a safety margin of 10% (never less than 60 seconds) covering the apply, the poll interval, the completion report, and broker/agent clock skew. At the 3600-second default that is a 54-minute window. Raising `claim_timeout_seconds` on the work order raises the window with it.
+
+If the window (or `max_run_seconds`) runs out with the Job still going, the work order is completed with `success: false` — but the result message says the Job *did not finish within the window*, explicitly distinct from the message for a Job that *ran and failed*. These are different operator situations: in the timeout case the Job is still running in the cluster, Brokkr did not cancel it, and its final outcome is unknown to Brokkr. Neither outcome is marked retryable, because re-dispatching a work order whose Job may still be running is the failure mode the bounded window exists to prevent.
+
+> **Contrast with builds:** the build path also watches to completion, with the same limits, but never longer than 15 minutes. It watches a Shipwright `BuildRun`'s `Succeeded` condition, and it monitors exactly one resource — the BuildRun it created. When its window runs out, it also fails the work order without a retry and does not cancel the BuildRun. The custom path monitors whichever applied objects happen to be Jobs, with no 15-minute limit, and applies everything else without waiting.
 
 ## Related Documentation
 

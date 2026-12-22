@@ -1067,6 +1067,7 @@ impl BrokkrClient {
             work_type: spec.work_type,
             yaml_content: spec.yaml_content,
             claim_timeout_seconds: spec.claim_timeout_seconds,
+            max_run_seconds: spec.max_run_seconds,
             max_retries: spec.max_retries,
             backoff_seconds: spec.backoff_seconds,
             target_agent_ids: None,
@@ -1222,9 +1223,13 @@ pub struct NewWorkOrderSpec {
     pub labels: Vec<String>,
     /// An agent with one of these `(key, value)` annotations can have it.
     pub annotations: Vec<(String, String)>,
-    /// How long an agent can hold the work order. The broker's default is
+    /// How long an agent can be silent before it loses the work order. An
+    /// agent renews its claim while the work runs. The broker's default is
     /// 3600 seconds.
     pub claim_timeout_seconds: Option<i32>,
+    /// The longest time the work can run. After this time the agent stops
+    /// and reports a failure. `None`: no limit.
+    pub max_run_seconds: Option<i32>,
     /// How many times the broker tries again after a failure that can be
     /// tried again. The broker's default is 3.
     pub max_retries: Option<i32>,

@@ -124,6 +124,17 @@ pub struct WorkOrder {
     #[serde(default)]
     #[schema(example = "null")]
     pub owner_generator_id: Option<Uuid>,
+    /// Timestamp of the last claim renewal by the agent that holds the claim.
+    /// The claim is stale when the later of `claimed_at` and `renewed_at` is
+    /// older than `claim_timeout_seconds` (BROKKR-T-0424).
+    #[serde(default)]
+    #[schema(example = "null")]
+    pub renewed_at: Option<DateTime<Utc>>,
+    /// Maximum run time in seconds. The agent stops watching at this time and
+    /// reports a failure. No value: no limit while the agent renews its claim.
+    #[serde(default)]
+    #[schema(example = "null")]
+    pub max_run_seconds: Option<i32>,
 }
 
 /// Represents a new work order to be inserted into the database.
@@ -153,6 +164,9 @@ pub struct NewWorkOrder {
     /// The generator that owns the work order. `None`: an admin owns it.
     #[serde(default)]
     pub owner_generator_id: Option<Uuid>,
+    /// Maximum run time in seconds. `None`: no limit while the agent renews.
+    #[serde(default)]
+    pub max_run_seconds: Option<i32>,
 }
 
 fn default_max_retries() -> i32 {
@@ -221,6 +235,7 @@ impl NewWorkOrder {
             backoff_seconds,
             claim_timeout_seconds,
             owner_generator_id: None,
+            max_run_seconds: None,
         })
     }
 
@@ -229,6 +244,18 @@ impl NewWorkOrder {
     pub fn owned_by(mut self, generator_id: Option<Uuid>) -> Self {
         self.owner_generator_id = generator_id;
         self
+    }
+
+    /// Sets the maximum run time. `None` sets no limit. A value must be
+    /// positive.
+    pub fn with_max_run_seconds(mut self, max_run_seconds: Option<i32>) -> Result<Self, String> {
+        if let Some(seconds) = max_run_seconds
+            && seconds <= 0
+        {
+            return Err("max_run_seconds must be positive".to_string());
+        }
+        self.max_run_seconds = max_run_seconds;
+        Ok(self)
     }
 }
 
@@ -457,6 +484,31 @@ mod tests {
         );
         assert!(result.is_err());
         assert_eq!(result.unwrap_err(), "max_retries must be non-negative");
+    }
+
+    #[test]
+    fn test_new_work_order_max_run_seconds() {
+        let base = || {
+            NewWorkOrder::new("custom".to_string(), "yaml".to_string(), None, None, None).unwrap()
+        };
+        assert_eq!(base().max_run_seconds, None);
+        assert_eq!(
+            base()
+                .with_max_run_seconds(Some(7200))
+                .unwrap()
+                .max_run_seconds,
+            Some(7200)
+        );
+        assert_eq!(
+            base().with_max_run_seconds(None).unwrap().max_run_seconds,
+            None
+        );
+        for bad in [0, -5] {
+            assert_eq!(
+                base().with_max_run_seconds(Some(bad)).unwrap_err(),
+                "max_run_seconds must be positive"
+            );
+        }
     }
 
     #[test]
