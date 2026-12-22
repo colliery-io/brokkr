@@ -155,6 +155,9 @@ Authorization: Bearer <admin-pak>
 |-----------|-------------|
 | `status` | Filter by status (PENDING, CLAIMED, RETRY_PENDING) |
 | `work_type` | Filter by work type |
+| `label` | List only the work orders that target this label (`targeting.labels`). Repeat the parameter for more labels, for example `?label=run:abc&label=env:ci`: a work order must have each one. An empty value gives `400 invalid_label`. |
+
+A generator PAK gets only the work orders it owns, also with a filter.
 
 ### Get Work Order
 

@@ -5,6 +5,7 @@
  */
 
 use crate::api::v1::error::{ApiError, ErrorResponse};
+use crate::api::v1::label_filter::labels_from_query;
 use crate::api::v1::middleware::AuthPayload;
 use crate::dal::DAL;
 use crate::metrics;
@@ -94,41 +95,34 @@ pub(crate) async fn fetch_owned_stack(
     get,
     path = "/stacks",
     tag = "stacks",
-    params(crate::api::v1::paks::PakScopeQuery),
+    params(
+        crate::api::v1::paks::PakScopeQuery,
+        ("label" = Option<Vec<String>>, Query, description = "List only the stacks that have this label. Repeat the parameter to give more labels: a stack must have each one", explode = true)
+    ),
     responses(
         (status = 200, description = "List of stacks (admin: all; generator: own)", body = Vec<Stack>),
+        (status = 400, description = "A label filter is empty", body = ErrorResponse),
         (status = 403, description = "Forbidden", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
     ),
     security(("admin_pak" = []), ("generator_pak" = []))
 )]
-#[instrument(skip(dal, auth_payload), fields(admin = auth_payload.admin))]
+#[instrument(skip(dal, auth_payload, pairs), fields(admin = auth_payload.admin))]
 async fn list_stacks(
     State(dal): State<DAL>,
     Extension(auth_payload): Extension<AuthPayload>,
     Query(scope): Query<crate::api::v1::paks::PakScopeQuery>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Json<Vec<Stack>>, ApiError> {
     info!("Handling request to list stacks");
+    let labels = labels_from_query(&pairs)?;
 
-    let stacks = if auth_payload.admin {
-        // Generator scope (BROKKR-T-0270): a view filter for the console, only
-        // meaningful on the admin path (a generator already sees only its own).
-        match scope.pak_id {
-            Some(pak_id) => dal.stacks().list_for_generator(pak_id),
-            None => dal.stacks().list(),
-        }
-        .map_err(|e| {
-            error!("Failed to fetch stacks: {:?}", e);
-            ApiError::internal("failed to fetch stacks")
-        })?
+    // The generator whose stacks to list. A generator gets its own; an admin
+    // gets each, or the generator of the console scope (BROKKR-T-0270).
+    let generator = if auth_payload.admin {
+        scope.pak_id
     } else if let Some(generator_id) = auth_payload.generator {
-        dal.stacks().list_for_generator(generator_id).map_err(|e| {
-            error!(
-                "Failed to fetch stacks for generator {}: {:?}",
-                generator_id, e
-            );
-            ApiError::internal("failed to fetch stacks")
-        })?
+        Some(generator_id)
     } else {
         return Err(ApiError::forbidden(
             "stacks_list_denied",
@@ -136,9 +130,14 @@ async fn list_stacks(
         ));
     };
 
+    let stacks = dal.stacks().list_labeled(generator, &labels).map_err(|e| {
+        error!("Failed to fetch stacks: {:?}", e);
+        ApiError::internal("failed to fetch stacks")
+    })?;
+
     info!("Successfully retrieved {} stacks", stacks.len());
-    // Only an unscoped admin listing reflects the true total.
-    if auth_payload.admin && scope.pak_id.is_none() {
+    // Only an unscoped, unfiltered admin listing reflects the true total.
+    if auth_payload.admin && scope.pak_id.is_none() && labels.is_empty() {
         metrics::set_stacks_total(stacks.len() as i64);
     }
     Ok(Json(stacks))

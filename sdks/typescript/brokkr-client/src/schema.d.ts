@@ -5602,6 +5602,8 @@ export interface operations {
             query?: {
                 /** @description Generator (generator) ID to scope the listing to. */
                 pak_id?: string | null;
+                /** @description List only the stacks that have this label. Repeat the parameter to give more labels: a stack must have each one */
+                label?: string[];
             };
             header?: never;
             path?: never;
@@ -5616,6 +5618,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Stack"][];
+                };
+            };
+            /** @description A label filter is empty */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Forbidden */
@@ -7766,6 +7777,8 @@ export interface operations {
                 status?: string;
                 /** @description Filter by work type */
                 work_type?: string;
+                /** @description List only the work orders that target this label. Repeat the parameter to give more labels: a work order must have each one */
+                label?: string[];
             };
             header?: never;
             path?: never;
@@ -7780,6 +7793,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkOrder"][];
+                };
+            };
+            /** @description A label filter is empty */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Forbidden - requires an admin PAK or a generator PAK */

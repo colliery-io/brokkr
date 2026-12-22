@@ -723,3 +723,170 @@ fn work_order_history_result_is_success_or_failure() {
         "{stderr}"
     );
 }
+
+// --- BROKKR-T-0426: stack list and work-order list filter by label and
+// print JSON for a script. A one-shot HTTP server stands in for the broker:
+// it records the request line and gives back one item. ---
+
+const STACK_JSON: &str = r#"[{"id":"7f1c1f4e-4a8e-4d55-9a53-0d2b5d6f1a01","name":"run-abc-web","generator_id":"0b7c9a3e-2f1d-4c1e-8f0a-5e6d7c8b9a10","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"}]"#;
+const WORK_ORDER_JSON: &str = r#"[{"id":"3e2d1c0b-9a8f-4e7d-8c6b-5a4f3e2d1c0b","work_type":"custom","yaml_content":"kind: Job","status":"PENDING","claim_timeout_seconds":3600,"max_retries":3,"retry_count":0,"backoff_seconds":60,"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"}]"#;
+
+/// Serve one request with `body`; the handle gives back the request line.
+fn one_request(body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).unwrap();
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            if header == "\r\n" || header.is_empty() {
+                break;
+            }
+        }
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        stream.write_all(response.as_bytes()).unwrap();
+        request_line
+    });
+    (url, handle)
+}
+
+#[test]
+fn list_help_documents_the_label_filter_and_the_output() {
+    for group in ["stack", "work-order"] {
+        let mut cmd = brokkr();
+        cmd.args([group, "list", "--help"]);
+        let (output, stdout, _) = run(cmd);
+        assert!(output.status.success(), "{group}");
+        assert!(stdout.contains("--label <LABEL>"), "{group}: {stdout}");
+        assert!(stdout.contains("must have each one"), "{group}: {stdout}");
+        assert!(stdout.contains("--output <FORMAT>"), "{group}: {stdout}");
+        assert!(stdout.contains("json"), "{group}: {stdout}");
+    }
+}
+
+#[test]
+fn list_label_must_have_the_key_value_shape() {
+    for group in ["stack", "work-order"] {
+        let cmd = sandboxed({
+            let mut c = brokkr();
+            c.args([group, "list", "--label", "run=abc"]);
+            c
+        });
+        let (output, _, stderr) = run(cmd);
+        assert_eq!(output.status.code(), Some(2), "{group}: a usage error");
+        assert!(stderr.contains("key:value"), "{group}: {stderr}");
+    }
+}
+
+#[test]
+fn list_output_is_table_or_json() {
+    let cmd = sandboxed({
+        let mut c = brokkr();
+        c.args(["stack", "list", "--output", "yaml"]);
+        c
+    });
+    let (output, _, stderr) = run(cmd);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("table") && stderr.contains("json"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn list_with_labels_parses_then_needs_a_connection() {
+    for group in ["stack", "work-order"] {
+        let cmd = sandboxed({
+            let mut c = brokkr();
+            c.args([
+                group, "list", "--label", "run:abc", "--label", "env:ci", "--output", "json",
+            ]);
+            c
+        });
+        let (output, _, stderr) = run(cmd);
+        assert_eq!(output.status.code(), Some(1), "{group}");
+        assert!(
+            stderr.contains("broker URL") || stderr.contains("BROKKR_BROKER_URL"),
+            "{group}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn stack_list_sends_each_label_and_prints_json_ids() {
+    let (url, server) = one_request(STACK_JSON);
+    let cmd = {
+        // The sandbox first, then the connection to the one-shot server.
+        let mut c = sandboxed(brokkr());
+        c.env("BROKKR_BROKER_URL", &url)
+            .env("BROKKR_PAK", "test")
+            .args([
+                "stack", "list", "--label", "run:abc", "--label", "env:ci", "--output", "json",
+            ]);
+        c
+    };
+    let (output, stdout, stderr) = run(cmd);
+    assert!(output.status.success(), "{stderr}");
+    let line = server.join().unwrap();
+    assert!(
+        line.starts_with("GET /api/v1/stacks?label=run%3Aabc&label=env%3Aci "),
+        "{line}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("JSON");
+    assert_eq!(parsed[0]["id"], "7f1c1f4e-4a8e-4d55-9a53-0d2b5d6f1a01");
+}
+
+#[test]
+fn work_order_list_sends_each_label_and_prints_json_ids() {
+    let (url, server) = one_request(WORK_ORDER_JSON);
+    let cmd = {
+        // The sandbox first, then the connection to the one-shot server.
+        let mut c = sandboxed(brokkr());
+        c.env("BROKKR_BROKER_URL", &url)
+            .env("BROKKR_PAK", "test")
+            .args([
+                "work-order",
+                "list",
+                "--label",
+                "run:abc",
+                "--output",
+                "json",
+            ]);
+        c
+    };
+    let (output, stdout, stderr) = run(cmd);
+    assert!(output.status.success(), "{stderr}");
+    let line = server.join().unwrap();
+    assert!(
+        line.starts_with("GET /api/v1/work-orders?label=run%3Aabc "),
+        "{line}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("JSON");
+    assert_eq!(parsed[0]["id"], "3e2d1c0b-9a8f-4e7d-8c6b-5a4f3e2d1c0b");
+}
+
+#[test]
+fn an_empty_json_list_is_an_empty_array() {
+    let (url, server) = one_request("[]");
+    let cmd = {
+        // The sandbox first, then the connection to the one-shot server.
+        let mut c = sandboxed(brokkr());
+        c.env("BROKKR_BROKER_URL", &url)
+            .env("BROKKR_PAK", "test")
+            .args(["stack", "list", "--label", "run:none", "--output", "json"]);
+        c
+    };
+    let (output, stdout, stderr) = run(cmd);
+    assert!(output.status.success(), "{stderr}");
+    server.join().unwrap();
+    assert_eq!(stdout.trim(), "[]");
+}

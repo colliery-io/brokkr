@@ -655,6 +655,11 @@ Exit codes of `brokkr stack delete`:
 
 Lists the stacks with their name, id and labels. An admin PAK lists all stacks. A generator PAK lists the stacks of its generator.
 
+| Flag | Meaning |
+|------|---------|
+| `--label <LABEL>` | List only the stacks that have this label. The form is `key:value`. Repeatable: a stack must have each label. |
+| `--output <FORMAT>` | `table` (the default) or `json`. `json` prints one JSON array of the stacks, as the broker gives them. Each stack has its `id`. An empty list prints `[]`. |
+
 ```bash
 brokkr stack list
 ```
@@ -663,6 +668,15 @@ brokkr stack list
 NAME      ID                                    LABELS
 payments  c4ba105f-4332-447b-8af5-63f8e69ee89c  env:prod
 ```
+
+To find the stacks of one test run and delete them, give the label of the run and get the ids as JSON:
+
+```bash
+brokkr stack list --label run:abc --output json | jq -r '.[].id' |
+  xargs -n 1 brokkr stack delete
+```
+
+The broker does the filter, so a generator PAK still lists only the stacks of its generator. This is `GET /api/v1/stacks?label=run:abc`.
 
 ### Work orders: `brokkr work-order`
 
@@ -716,6 +730,13 @@ This is `POST /api/v1/work-orders`.
 
 Lists the work orders that wait or run, with their id, type, status, owner and age. An admin PAK lists all of them. A generator PAK lists the work orders of its generator. The owner is the name of a generator, or `admin`.
 
+| Flag | Meaning |
+|------|---------|
+| `--label <LABEL>` | List only the work orders that target this label: a label that you gave to `brokkr work-order create --label`. The form is `key:value`. Repeatable: a work order must have each label. |
+| `--output <FORMAT>` | `table` (the default) or `json`. `json` prints one JSON array of the work orders, as the broker gives them. Each work order has its `id`. An empty list prints `[]`. |
+
+A work order has no labels of its own. The labels of a work order are the labels it targets, as for a stack. Thus a label on a work order also sends it to each agent that has the label. For a test run, give the run label to the agents of the run too.
+
 ```bash
 brokkr work-order list
 ```
@@ -727,6 +748,15 @@ ID                                    TYPE    STATUS   OWNER       AGE
 ```
 
 A work order that ended is not in this list. Use `brokkr work-order history`.
+
+To find the work orders of one test run that wait or run, and delete them:
+
+```bash
+brokkr work-order list --label run:abc --output json | jq -r '.[].id' |
+  xargs -n 1 brokkr work-order delete
+```
+
+This is `GET /api/v1/work-orders?label=run:abc`.
 
 #### `brokkr work-order history`
 

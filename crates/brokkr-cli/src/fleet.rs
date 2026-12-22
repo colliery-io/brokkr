@@ -12,7 +12,7 @@
 //! one [`BrokkrClient`] method.
 
 use brokkr_client::{AGENT_ACTIVE, AGENT_INACTIVE, BrokkrClient};
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 
 mod stack_delete;
 
@@ -77,8 +77,9 @@ pub enum StackCommand {
     /// List the stacks with their name, id and labels.
     ///
     /// An admin PAK lists all stacks. A generator PAK lists the stacks of its
-    /// generator.
-    List,
+    /// generator. Use --label to list only the stacks that have each label.
+    /// Use --output json to get the ids for a script.
+    List(StackListArgs),
 
     /// Show where a stack is and whether it is healthy.
     ///
@@ -116,6 +117,37 @@ pub struct StackRef {
     /// The name or the id of the stack.
     #[arg(value_name = "STACK")]
     stack: String,
+}
+
+#[derive(Debug, Args)]
+pub struct StackListArgs {
+    /// List only the stacks that have this label, in the form key:value
+    /// (for example run:abc). Repeat the flag to give more labels: a stack
+    /// must have each one.
+    #[arg(long = "label", value_name = "LABEL", value_parser = parse_label)]
+    labels: Vec<String>,
+
+    /// The output format. table: one row for each stack. json: a JSON array
+    /// of the stacks, as the broker gives them, each with its id.
+    #[arg(long, value_enum, value_name = "FORMAT", default_value_t = OutputFormat::Table)]
+    output: OutputFormat,
+}
+
+/// How a list command prints what it lists (BROKKR-T-0426).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OutputFormat {
+    /// Rows under a header, for a person.
+    Table,
+    /// One JSON array, for a script.
+    Json,
+}
+
+/// Print a list as one pretty JSON array. An empty list prints `[]`, so a
+/// script reads the same shape each time.
+pub(crate) fn print_json<T: serde::Serialize>(items: &[T]) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
+    println!("{text}");
+    Ok(())
 }
 
 #[derive(Debug, Args)]
@@ -397,10 +429,20 @@ pub async fn stack(client: &BrokkrClient, command: StackCommand) -> Result<(), S
                 );
             }
         }
-        StackCommand::List => {
-            let stacks = client.list_stacks().await.map_err(|e| e.to_string())?;
+        StackCommand::List(args) => {
+            let stacks = client
+                .list_stacks_labeled(&args.labels)
+                .await
+                .map_err(|e| e.to_string())?;
+            if args.output == OutputFormat::Json {
+                return print_json(&stacks);
+            }
             if stacks.is_empty() {
-                println!("no stacks");
+                if args.labels.is_empty() {
+                    println!("no stacks");
+                } else {
+                    println!("no stack has each label: {}", args.labels.join(", "));
+                }
                 return Ok(());
             }
             let mut rows = Vec::with_capacity(stacks.len());

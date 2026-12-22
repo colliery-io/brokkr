@@ -97,7 +97,7 @@ These come from the database classifier (`ApiError::from_diesel`) on create/upda
 | `stack_create_denied` | 403 | Creating a stack requires admin or generator access. |
 | `stack_generator_mismatch` | 403 | A generator can only create stacks for itself. |
 | `stack_id_mismatch` | 400 | Stack ID in the path does not match the ID in the body. |
-| `invalid_label` | 400 | Label value rejected by validation (also raised on template labels). |
+| `invalid_label` | 400 | Label value rejected by validation (also raised on template labels, and on an empty `?label=` filter of `GET /stacks` and `GET /work-orders`). |
 | `stack_label_not_found` | 404 | The named label does not exist on the stack. |
 | `stack_annotation_not_found` | 404 | The named annotation does not exist on the stack. |
 

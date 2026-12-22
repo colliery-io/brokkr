@@ -19,11 +19,12 @@ brokkr-client = { path = "../brokkr-client" }
 clap = { workspace = true, features = ["derive", "env"] }
 tokio = { workspace = true }
 serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
 toml = "0.8"
 dirs = "5"
 uuid = { workspace = true }
 chrono = { workspace = true }
 
 [dev-dependencies]
-serde_json = "1"
+serde_json = { workspace = true }
 tempfile = "3"

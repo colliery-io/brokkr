@@ -128,6 +128,33 @@ impl StacksDAL<'_> {
             .load::<Stack>(conn)
     }
 
+    /// Lists the non-deleted stacks that have each of `labels` (AND), for
+    /// one generator or, with `None`, for each generator. The generator is
+    /// part of the query, so a generator never loads the stacks of another
+    /// (BROKKR-T-0426). With no labels, it gives the same rows as
+    /// [`Self::list`] or [`Self::list_for_generator`].
+    pub fn list_labeled(
+        &self,
+        generator_id: Option<Uuid>,
+        labels: &[String],
+    ) -> Result<Vec<Stack>, diesel::result::Error> {
+        let conn = &mut self.dal.conn()?;
+        let mut query = stacks::table
+            .filter(stacks::deleted_at.is_null())
+            .into_boxed();
+        if let Some(generator_id) = generator_id {
+            query = query.filter(stacks::generator_id.eq(generator_id));
+        }
+        for label in labels {
+            query = query.filter(diesel::dsl::exists(
+                stack_labels::table
+                    .filter(stack_labels::stack_id.eq(stacks::id))
+                    .filter(stack_labels::label.eq(label.clone())),
+            ));
+        }
+        query.select(stacks::all_columns).load::<Stack>(conn)
+    }
+
     /// Lists all stacks from the database, including deleted ones.
     ///
     /// # Returns
