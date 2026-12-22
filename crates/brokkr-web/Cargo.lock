@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "brokkr-web"
-version = "0.12.1"
+version = "0.13.0"
 dependencies = [
  "colliery-io-aurora",
  "gloo-net",

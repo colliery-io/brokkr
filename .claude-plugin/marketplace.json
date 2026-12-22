@@ -9,7 +9,7 @@
       "name": "brokkr",
       "source": "./plugin",
       "description": "Skills for Brokkr, the environment-aware control plane that distributes Kubernetes objects to many clusters.",
-      "version": "0.12.1"
+      "version": "0.13.0"
     }
   ]
 }
