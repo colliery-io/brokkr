@@ -20,6 +20,7 @@ pub mod error;
 pub mod fleet;
 pub mod generators;
 pub mod health;
+pub mod label_filter;
 pub mod middleware;
 pub mod openapi;
 pub mod paks;

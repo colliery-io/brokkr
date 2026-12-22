@@ -1391,3 +1391,95 @@ async fn a_generator_does_not_get_the_agent_routes() {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+// =============================================================================
+// THE LABEL FILTER OF THE LIST (BROKKR-T-0426)
+// =============================================================================
+
+/// A work order for `agent` that also targets `labels`, through the route.
+async fn create_labeled(fixture: &TestFixture, pak: &str, agent: Uuid, labels: &[&str]) -> String {
+    let (status, body) = call(
+        fixture,
+        "POST",
+        "/api/v1/work-orders",
+        pak,
+        Some(serde_json::json!({
+            "work_type": "custom",
+            "yaml_content": "apiVersion: v1\nkind: ConfigMap",
+            "targeting": { "agent_ids": [agent], "labels": labels }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["id"].as_str().unwrap().to_string()
+}
+
+fn sorted(mut v: Vec<String>) -> Vec<String> {
+    v.sort();
+    v
+}
+
+#[tokio::test]
+async fn the_list_filters_by_each_label_and_keeps_the_owner_scope() {
+    let fixture = TestFixture::new();
+    let o = owners(&fixture, "t0426-list");
+
+    let mine_both =
+        create_labeled(&fixture, &o.owner_pak, o.agent.id, &["run:t0426", "env:ci"]).await;
+    let mine_one = create_labeled(&fixture, &o.owner_pak, o.agent.id, &["run:t0426"]).await;
+    let admins_both = create_labeled(
+        &fixture,
+        &fixture.admin_pak,
+        o.agent.id,
+        &["run:t0426", "env:ci"],
+    )
+    .await;
+    let _unlabeled = create_as(&fixture, &o.owner_pak, o.agent.id).await;
+
+    let both = "/api/v1/work-orders?label=run:t0426&label=env:ci";
+    let one = "/api/v1/work-orders?label=run:t0426";
+
+    // Each label must match (AND).
+    let (status, list) = call(&fixture, "GET", both, &o.owner_pak, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(ids(&list), vec![mine_both.clone()]);
+
+    let (_, list) = call(&fixture, "GET", one, &o.owner_pak, None).await;
+    assert_eq!(
+        sorted(ids(&list)),
+        sorted(vec![mine_both.clone(), mine_one.clone()])
+    );
+
+    // An admin sees each owner's; a different generator sees none.
+    let (_, list) = call(&fixture, "GET", both, &fixture.admin_pak, None).await;
+    assert_eq!(
+        sorted(ids(&list)),
+        sorted(vec![mine_both.clone(), admins_both.clone()])
+    );
+    let (status, list) = call(&fixture, "GET", one, &o.other_pak, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(ids(&list).is_empty(), "{list}");
+
+    // The label filter goes with the other filters.
+    let (_, list) = call(
+        &fixture,
+        "GET",
+        "/api/v1/work-orders?label=run:t0426&status=CLAIMED",
+        &fixture.admin_pak,
+        None,
+    )
+    .await;
+    assert!(ids(&list).is_empty(), "{list}");
+
+    // An empty label is refused.
+    let (status, body) = call(
+        &fixture,
+        "GET",
+        "/api/v1/work-orders?label=",
+        &fixture.admin_pak,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "invalid_label");
+}

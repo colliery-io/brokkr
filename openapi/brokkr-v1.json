@@ -6552,6 +6552,19 @@
               "nullable": true,
               "type": "string"
             }
+          },
+          {
+            "description": "List only the stacks that have this label. Repeat the parameter to give more labels: a stack must have each one",
+            "explode": true,
+            "in": "query",
+            "name": "label",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
           }
         ],
         "responses": {
@@ -6567,6 +6580,16 @@
               }
             },
             "description": "List of stacks (admin: all; generator: own)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A label filter is empty"
           },
           "403": {
             "content": {
@@ -9559,6 +9582,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "List only the work orders that target this label. Repeat the parameter to give more labels: a work order must have each one",
+            "explode": true,
+            "in": "query",
+            "name": "label",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
           }
         ],
         "responses": {
@@ -9574,6 +9610,16 @@
               }
             },
             "description": "The work orders the caller may read: each one for an admin, its own for a generator"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A label filter is empty"
           },
           "403": {
             "content": {

@@ -34,7 +34,7 @@ Stacks are collections of Kubernetes resources managed as a unit.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/stacks` | List all stacks (admin: all, `?pak_id=` scopes to one generator; generator: own only) |
+| GET | `/stacks` | List all stacks (admin: all, `?pak_id=` scopes to one generator; generator: own only). `?label=` lists only the stacks that have the label; repeat it for more labels (each must match) |
 | POST | `/stacks` | Create a new stack |
 | GET | `/stacks/:id` | Get stack by ID |
 | PUT | `/stacks/:id` | Update a stack |
@@ -158,7 +158,7 @@ Transient operations like container builds routed to agents.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/work-orders` | List all work orders |
+| GET | `/work-orders` | List the work orders that wait or run (admin: all; generator: own only). `?status=` and `?work_type=` filter; `?label=` lists only the work orders that target the label; repeat it for more labels (each must match) |
 | POST | `/work-orders` | Create a new work order |
 | GET | `/work-orders/:id` | Get work order by ID |
 | DELETE | `/work-orders/:id` | Cancel a work order |

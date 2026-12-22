@@ -7,6 +7,7 @@
 //! Handles API routes and logic for work orders.
 
 use crate::api::v1::error::{ApiError, ErrorResponse};
+use crate::api::v1::label_filter::labels_from_query;
 use crate::api::v1::middleware::AuthPayload;
 use crate::api::v1::stacks::{
     K8sEventHistoryResponse, PodLogHistoryResponse, TelemetryHistoryQuery, clamp_limit,
@@ -295,10 +296,12 @@ fn actor(auth: &AuthPayload) -> (&'static str, Option<Uuid>) {
     tag = "work-orders",
     params(
         ("status" = Option<String>, Query, description = "Filter by status"),
-        ("work_type" = Option<String>, Query, description = "Filter by work type")
+        ("work_type" = Option<String>, Query, description = "Filter by work type"),
+        ("label" = Option<Vec<String>>, Query, description = "List only the work orders that target this label. Repeat the parameter to give more labels: a work order must have each one", explode = true)
     ),
     responses(
         (status = 200, description = "The work orders the caller may read: each one for an admin, its own for a generator", body = Vec<WorkOrder>),
+        (status = 400, description = "A label filter is empty", body = ErrorResponse),
         (status = 403, description = "Forbidden - requires an admin PAK or a generator PAK", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
     ),
@@ -308,9 +311,11 @@ async fn list_work_orders(
     State(dal): State<DAL>,
     Extension(auth_payload): Extension<AuthPayload>,
     Query(params): Query<ListWorkOrdersQuery>,
+    Query(pairs): Query<Vec<(String, String)>>,
 ) -> Result<Json<Vec<WorkOrder>>, ApiError> {
     info!("Handling request to list work orders");
     require_admin_or_generator(&auth_payload)?;
+    let labels = labels_from_query(&pairs)?;
 
     // A generator gets its own; the owner is part of the query.
     let listed = match auth_payload.generator {
@@ -318,10 +323,13 @@ async fn list_work_orders(
             owner,
             params.status.as_deref(),
             params.work_type.as_deref(),
+            &labels,
         ),
-        _ => dal
-            .work_orders()
-            .list_filtered(params.status.as_deref(), params.work_type.as_deref()),
+        _ => dal.work_orders().list_filtered(
+            params.status.as_deref(),
+            params.work_type.as_deref(),
+            &labels,
+        ),
     };
     let work_orders = listed.map_err(|e| {
         error!("Failed to fetch work orders: {:?}", e);
