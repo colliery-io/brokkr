@@ -621,11 +621,14 @@ pub fn status_report(
 //
 // The broker's stack health returns only the records of the pairs that are
 // served now: an agent that has the stack, on its latest revision
-// (`DeploymentHealthDAL::list_by_stack` keeps `served_pairs`). So after a new
-// revision, an agent drops out of the answer until it reports the new one.
-// The wait keeps each agent that it saw: an agent that drops out is `pending`.
-// A generator PAK cannot read the targets of an agent, so the CLI cannot know
-// an agent that has not reported on the latest revision since the wait began.
+// (`DeploymentHealthDAL::list_by_stack` keeps `served_pairs`). The agents
+// that have the stack and no report on the latest revision are in
+// `pending_agents`. An ACTIVE one is `pending`; an INACTIVE one applies
+// nothing, so it can never report, and the wait fails at once.
+//
+// A broker older than BROKKR-T-0422 sends no `pending_agents`. For it, the
+// wait keeps each agent that it saw: an agent that drops out of the answer
+// after a new revision is `pending`.
 // ---------------------------------------------------------------------------
 
 /// The exit code when the wait times out, as `timeout(1)` uses.
@@ -639,6 +642,9 @@ pub const NO_AGENT_GRACE_SECS: i64 = 120;
 /// The state of an agent with no report on the latest revision yet.
 const PENDING: &str = "pending";
 
+/// The state of an INACTIVE agent with no report on the latest revision.
+const INACTIVE: &str = "inactive";
+
 /// The state of a stack at one read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WaitSnapshot {
@@ -648,8 +654,9 @@ pub struct WaitSnapshot {
     pub deletion: bool,
     /// Seconds since the latest revision was submitted.
     pub revision_age_secs: i64,
-    /// Each agent with a report, by name, with its status at the latest
-    /// revision, or `pending` when its report is on an older revision.
+    /// Each agent that has the stack, by name, with its status at the latest
+    /// revision, `pending` when it has no report on it, or `inactive` when it
+    /// has no report and is INACTIVE.
     pub agents: std::collections::BTreeMap<String, String>,
 }
 
@@ -700,6 +707,16 @@ pub fn wait_snapshot(
             }
         }
     }
+    for p in &health.pending_agents {
+        let state = if p.status == brokkr_client::AGENT_ACTIVE {
+            PENDING
+        } else {
+            INACTIVE
+        };
+        states
+            .entry(name_of(&p.agent_id))
+            .or_insert_with(|| state.to_string());
+    }
     WaitSnapshot {
         revision: latest.map(|l| l.sequence_id),
         deletion: latest.is_some_and(|l| l.is_deletion_marker),
@@ -733,6 +750,20 @@ pub fn wait_verdict(stack: &str, s: &WaitSnapshot, grace_secs: i64) -> WaitVerdi
             ));
         }
         return WaitVerdict::Waiting;
+    }
+    let inactive: Vec<&str> = s
+        .agents
+        .iter()
+        .filter(|(_, state)| *state == INACTIVE)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if !inactive.is_empty() {
+        return WaitVerdict::Failed(format!(
+            "stack \"{stack}\" cannot become healthy at revision {revision}: these agents have \
+             the stack but are INACTIVE and apply nothing: {}. Activate them with brokkr agent \
+             activate, or remove the stack from them",
+            inactive.join(", ")
+        ));
     }
     let bad: Vec<String> = s
         .agents
@@ -773,6 +804,10 @@ pub fn wait_change_lines(prev: Option<&WaitSnapshot>, cur: &WaitSnapshot) -> Vec
         if state == PENDING {
             lines.push(format!(
                 "agent \"{name}\": no report on revision {revision} yet"
+            ));
+        } else if state == INACTIVE {
+            lines.push(format!(
+                "agent \"{name}\": INACTIVE, no report on revision {revision}"
             ));
         } else {
             lines.push(format!("agent \"{name}\": {state} at revision {revision}"));
@@ -991,7 +1026,7 @@ mod tests {
     // ---- stack status --wait (BROKKR-T-0422) ----
 
     use brokkr_client::types::{
-        Agent, AgentHealthReport, DeploymentObject, DeploymentObjectHealthSummary,
+        Agent, AgentHealthReport, DeploymentObject, DeploymentObjectHealthSummary, PendingAgent,
         StackHealthResponse,
     };
     use chrono::{Duration as ChronoDuration, Utc};
@@ -1037,6 +1072,7 @@ mod tests {
         StackHealthResponse {
             stack_id: Uuid::nil(),
             overall_status: "unknown".to_string(),
+            pending_agents: Vec::new(),
             deployment_objects: per_object
                 .iter()
                 .map(|(id, reports)| DeploymentObjectHealthSummary {
@@ -1117,6 +1153,69 @@ mod tests {
             Utc::now(),
         );
         assert_eq!(s.agents[&a.to_string()], "unknown");
+    }
+
+    // A broker with BROKKR-T-0422 names the agents that have the stack and
+    // no report on the latest revision: they are pending, so the wait does
+    // not end healthy on the agent that reported.
+    #[test]
+    fn the_pending_agents_of_the_broker_are_pending() {
+        let (a1, a2) = (Uuid::new_v4(), Uuid::new_v4());
+        let o = Uuid::new_v4();
+        let mut h = health(&[(o, &[(a1, "healthy")])]);
+        h.pending_agents = vec![PendingAgent {
+            agent_id: a2,
+            name: "prod-2".to_string(),
+            status: "ACTIVE".to_string(),
+        }];
+        let agents = [agent(a1, "prod-1"), agent(a2, "prod-2")];
+        let s = wait_snapshot(&[object(o, 1, 0, false)], &h, &agents, Utc::now());
+        assert_eq!(s.agents["prod-1"], "healthy");
+        assert_eq!(s.agents["prod-2"], "pending");
+        assert_eq!(wait_verdict("payments", &s, 120), WaitVerdict::Waiting);
+        // A pending agent and no report at all: the stack has an agent, so
+        // the no-agent grace does not apply.
+        let mut h = health(&[]);
+        h.pending_agents = vec![PendingAgent {
+            agent_id: a2,
+            name: "prod-2".to_string(),
+            status: "ACTIVE".to_string(),
+        }];
+        let s = wait_snapshot(&[object(o, 1, 600, false)], &h, &agents, Utc::now());
+        assert_eq!(wait_verdict("payments", &s, 120), WaitVerdict::Waiting);
+    }
+
+    #[test]
+    fn an_inactive_pending_agent_fails_at_once() {
+        let a = Uuid::new_v4();
+        let o = Uuid::new_v4();
+        let mut h = health(&[]);
+        h.pending_agents = vec![PendingAgent {
+            agent_id: a,
+            name: "prod-1".to_string(),
+            status: "INACTIVE".to_string(),
+        }];
+        let s = wait_snapshot(
+            &[object(o, 1, 0, false)],
+            &h,
+            &[agent(a, "prod-1")],
+            Utc::now(),
+        );
+        assert_eq!(s.agents["prod-1"], "inactive");
+        match wait_verdict("payments", &s, 120) {
+            WaitVerdict::Failed(m) => {
+                assert!(m.contains("INACTIVE"), "{m}");
+                assert!(m.contains("prod-1"), "{m}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            wait_change_lines(None, &s),
+            vec![
+                "latest revision: sequence 1",
+                "agent \"prod-1\": INACTIVE, no report on revision 1"
+            ]
+        );
     }
 
     #[test]

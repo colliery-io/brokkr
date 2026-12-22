@@ -2322,6 +2322,21 @@ export interface components {
             /** @description Human-readable generator name (the generator name). */
             name: string;
         };
+        /** @description An agent that has a stack and has not reported on its latest revision. */
+        PendingAgent: {
+            /**
+             * Format: uuid
+             * @description The agent.
+             */
+            agent_id: string;
+            /** @description The name of the agent. */
+            name: string;
+            /**
+             * @description The status of the agent: ACTIVE or INACTIVE. An INACTIVE agent
+             *     applies nothing, so it does not report.
+             */
+            status: string;
+        };
         PendingWebhookDelivery: {
             /** Format: int32 */
             attempts: number;
@@ -2433,6 +2448,12 @@ export interface components {
             deployment_objects: components["schemas"]["DeploymentObjectHealthSummary"][];
             /** @description Overall status for the stack. */
             overall_status: string;
+            /**
+             * @description The agents that have the stack (by target, label or annotation) and
+             *     have no report on its latest revision yet (BROKKR-T-0422). A client
+             *     that waits for the stack to be healthy waits for these too.
+             */
+            pending_agents?: components["schemas"]["PendingAgent"][];
             /**
              * Format: uuid
              * @description The stack ID.

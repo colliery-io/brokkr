@@ -626,8 +626,9 @@ stack "payments" is healthy at revision 8 on each agent: prod-1
 The rules:
 
 - The latest revision is the newest deployment object of the stack. An agent is healthy only when its report on the latest revision is `healthy`. A healthy report on an older revision does not count, so a wait after a new `brokkr apply` waits for the new revision.
-- The broker's stack health holds only the reports on the latest revision. After a new revision, an agent is not in the answer until it reports the new revision. The command keeps each agent that it saw during the wait: such an agent is `pending` until it reports again.
-- The broker does not tell a generator which agents must get a stack. So the command does not know an agent that has not reported on the latest revision since the wait started. With more than one agent, the wait can end when the agents that reported are healthy.
+- The agents that have the stack are the agents that get it by target, label or annotation. The broker's stack health names each one that has no report on the latest revision in `pending_agents`. The command waits for these agents too, so the wait ends only when each agent that has the stack is healthy.
+- An agent that has the stack, has no report on the latest revision and is INACTIVE applies nothing. The command stops at once and names it. Activate it with `brokkr agent activate`.
+- An older broker does not send `pending_agents`. With an older broker, the command knows only the agents that reported on the latest revision, and the agents that it saw during the wait.
 - When an agent reports the latest revision `degraded` or `failing`, the command stops at once. It does not wait for the timeout.
 - When no agent has reported on the latest revision, the command waits for 120 seconds after the latest revision was submitted. The agent reports health each 60 seconds by default. After that time, the command stops: no agent has the stack.
 - An agent reports `unknown` for a stack with no pods. Such a stack does not become healthy, and the wait ends at the timeout.
@@ -638,7 +639,7 @@ Exit codes of `brokkr stack status --wait`:
 | Code | Meaning |
 |------|---------|
 | `0` | Each agent that has the stack reports the latest revision healthy. |
-| `1` | An agent reports the latest revision degraded or failing, no agent has the stack, the stack has no revision or its latest revision is a deletion marker, or an error occurred (for example, the broker is not available). The command prints `error: <message>` to stderr. The message names the agents that are not healthy. |
+| `1` | An agent reports the latest revision degraded or failing, an INACTIVE agent has the stack and no report on it, no agent has the stack, the stack has no revision or its latest revision is a deletion marker, or an error occurred (for example, the broker is not available). The command prints `error: <message>` to stderr. The message names the agents that are not healthy. |
 | `124` | The timeout ended before the stack was healthy. The command prints `error: timed out after <N> seconds: ...` to stderr, with the agents that are not healthy and their state. |
 | `2` | A usage error, for example `--timeout` without `--wait`. |
 

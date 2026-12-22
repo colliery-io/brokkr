@@ -17,7 +17,7 @@ use crate::api::v1::fleet::{AgentFleetStatusResponse, FleetAgentRecord};
 use crate::api::v1::generators::CreateGeneratorResponse;
 use crate::api::v1::health::{
     DeploymentHealthResponse, DeploymentObjectHealthSummary, DeploymentObjectHealthUpdate,
-    HealthStatusUpdate, StackHealthResponse,
+    HealthStatusUpdate, PendingAgent, StackHealthResponse,
 };
 use crate::api::v1::middleware::AuthResponse;
 use crate::api::v1::paks::PakSummary;
@@ -226,6 +226,7 @@ use utoipa_swagger_ui::SwaggerUi;
             DeploymentObjectHealthUpdate,
             DeploymentHealthResponse,
             StackHealthResponse,
+            PendingAgent,
             DeploymentObjectHealthSummary,
             DiagnosticRequest,
             DiagnosticResult,

@@ -34,13 +34,13 @@ Feature: Stack lifecycle
     When the generator "team-robin" waits for the stack "payments" to be healthy
     Then the wait says the stack is healthy on the agent "prod-1"
 
-  # The stack health holds only the reports on the latest revision, so the
-  # healthy report on revision 1 is not in the answer after revision 2.
+  # The stack health holds only the reports on the latest revision. The agent
+  # that has the stack and no report on revision 2 is in pending_agents.
   Scenario: The wait does not count a healthy report on an older revision
     Given the agent "prod-1" has reported the stack "payments" as healthy
     And the generator "team-robin" has applied a changed folder as the stack "payments"
     When the generator "team-robin" waits at most 3 seconds for the stack "payments" to be healthy
-    Then the wait times out with no report on the latest revision
+    Then the wait times out and names the agent "prod-1" as pending
     When the agent "prod-1" reports the stack "payments" as healthy
     And the generator "team-robin" waits for the stack "payments" to be healthy
     Then the wait says the stack is healthy on the agent "prod-1"
@@ -50,9 +50,14 @@ Feature: Stack lifecycle
     When the generator "team-robin" waits at most 600 seconds for the stack "payments" to be healthy
     Then the wait stops at once and names the agent "prod-1" as failing
 
-  Scenario: The wait for a stack that no agent reported on times out
+  Scenario: The wait for an agent that has not reported times out and names it
     When the generator "team-robin" waits at most 3 seconds for the stack "payments" to be healthy
-    Then the wait times out with no report on the latest revision
+    Then the wait times out and names the agent "prod-1" as pending
+
+  Scenario: The wait stops at once when an agent that has the stack is paused
+    When the admin pauses the agent "prod-1"
+    And the generator "team-robin" waits at most 600 seconds for the stack "payments" to be healthy
+    Then the wait stops at once and says the agent "prod-1" is inactive
 
   Scenario: A deleted stack leaves no failing and no degraded record
     Given the generator "team-robin" has applied a folder as the stack "ledger"

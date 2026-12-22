@@ -84,6 +84,76 @@ async fn the_owner_reads_its_stack_health_with_each_agent_report() {
     assert_eq!(agents[0]["status"], "healthy");
 }
 
+// BROKKR-T-0422: the stack health names the agents that have the stack and no
+// report on its latest revision, so `brokkr stack status --wait` waits for
+// them. A report on an older revision does not count. An agent that does not
+// have the stack is not named.
+#[tokio::test]
+async fn the_stack_health_names_the_agents_with_no_report_on_the_latest_revision() {
+    let fixture = TestFixture::new();
+    let app = fixture.create_test_router().with_state(fixture.dal.clone());
+    let (owner, owner_pak) = fixture.create_test_generator_with_pak("team-owner".to_string(), None);
+    let mut agents = Vec::new();
+    for name in ["reported", "stale", "silent", "elsewhere"] {
+        let (agent, _) =
+            fixture.create_bare_agent_with_pak(format!("agent-{name}"), "cluster-a".to_string());
+        fixture.register_agent_with_generator(agent.id, owner.id);
+        agents.push(agent);
+    }
+    let [reported, stale, silent, elsewhere] = [&agents[0], &agents[1], &agents[2], &agents[3]];
+    let stack = fixture.create_test_stack("wait-stack".to_string(), None, owner.id);
+    for agent in [reported, stale, silent] {
+        fixture.create_test_agent_target(agent.id, stack.id);
+    }
+    let report = |agent: uuid::Uuid, object: uuid::Uuid| {
+        let record = brokkr_models::models::deployment_health::NewDeploymentHealth::new(
+            agent,
+            object,
+            "healthy".to_string(),
+            None,
+            chrono::Utc::now(),
+        )
+        .expect("health record");
+        fixture
+            .dal
+            .deployment_health()
+            .upsert(&record)
+            .expect("health record stored");
+    };
+    let first = fixture.create_test_deployment_object(
+        stack.id,
+        "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: first".to_string(),
+        false,
+    );
+    report(stale.id, first.id);
+    let latest = fixture.create_test_deployment_object(
+        stack.id,
+        "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: latest".to_string(),
+        false,
+    );
+    report(reported.id, latest.id);
+
+    let (status, body) = get_json(
+        app.clone(),
+        &owner_pak,
+        &format!("/api/v1/stacks/{}/health", stack.id),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let pending = body["pending_agents"].as_array().expect("pending_agents");
+    let mut names: Vec<&str> = pending
+        .iter()
+        .map(|p| p["name"].as_str().expect("name"))
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["agent-silent", "agent-stale"], "{body}");
+    for p in pending {
+        assert_ne!(p["agent_id"], elsewhere.id.to_string(), "{body}");
+        assert_ne!(p["agent_id"], reported.id.to_string(), "{body}");
+        assert!(p["status"].is_string(), "{body}");
+    }
+}
+
 #[tokio::test]
 async fn another_tenant_cannot_read_the_stack_health() {
     let fixture = TestFixture::new();

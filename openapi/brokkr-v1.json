@@ -1908,6 +1908,30 @@
         ],
         "type": "object"
       },
+      "PendingAgent": {
+        "description": "An agent that has a stack and has not reported on its latest revision.",
+        "properties": {
+          "agent_id": {
+            "description": "The agent.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "description": "The name of the agent.",
+            "type": "string"
+          },
+          "status": {
+            "description": "The status of the agent: ACTIVE or INACTIVE. An INACTIVE agent\napplies nothing, so it does not report.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "name",
+          "status"
+        ],
+        "type": "object"
+      },
       "PendingWebhookDelivery": {
         "properties": {
           "attempts": {
@@ -2130,6 +2154,13 @@
           "overall_status": {
             "description": "Overall status for the stack.",
             "type": "string"
+          },
+          "pending_agents": {
+            "description": "The agents that have the stack (by target, label or annotation) and\nhave no report on its latest revision yet (BROKKR-T-0422). A client\nthat waits for the stack to be healthy waits for these too.",
+            "items": {
+              "$ref": "#/components/schemas/PendingAgent"
+            },
+            "type": "array"
           },
           "stack_id": {
             "description": "The stack ID.",

@@ -60,6 +60,7 @@ from .new_stack_template import NewStackTemplate
 from .new_template_annotation import NewTemplateAnnotation
 from .new_template_label import NewTemplateLabel
 from .pak_summary import PakSummary
+from .pending_agent import PendingAgent
 from .pending_webhook_delivery import PendingWebhookDelivery
 from .pod_log_history_response import PodLogHistoryResponse
 from .resource_health import ResourceHealth
@@ -148,6 +149,7 @@ __all__ = (
     "NewTemplateAnnotation",
     "NewTemplateLabel",
     "PakSummary",
+    "PendingAgent",
     "PendingWebhookDelivery",
     "PodLogHistoryResponse",
     "ResourceHealth",
