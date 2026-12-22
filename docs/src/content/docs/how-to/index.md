@@ -14,4 +14,4 @@ Practical guides for accomplishing specific tasks with Brokkr. These are goal-or
 
 **Develop:** [Running and Writing the BDD Features](bdd-features/)
 
-**Integrate:** [Using the SDKs](sdks/) — [Rust](sdks/rust/) · [Python](sdks/python/) · [TypeScript](sdks/typescript/) · [Regenerating SDKs](sdks/regeneration/)
+**Integrate:** [Using the SDKs](sdks/) — [Rust](sdks/rust/) · [Python](sdks/python/) · [TypeScript](sdks/typescript/) · [Regenerating SDKs](sdks/regeneration/) · [Install the Claude Code Plugin](claude-code-plugin/)

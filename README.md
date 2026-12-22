@@ -61,6 +61,17 @@ Comprehensive documentation is published at [colliery-io.github.io/brokkr](https
 
 The **Getting Started** guide covers installation options including Helm charts for production and development environment setup. **Tutorials** provide step-by-step walkthroughs of common tasks like deploying your first application or setting up multi-cluster targeting. **How-To Guides** give focused instructions for specific tasks such as configuring webhooks, using templates, or integrating with CI/CD systems. The **Explanation** section dives deep into Brokkr's architecture, data model, and design decisions.
 
+## Claude Code Plugin
+
+This repository is also a Claude Code plugin marketplace. The plugin `brokkr` gives Claude Code skills for Brokkr. Its version is the Brokkr version. To install it, enter these commands in a Claude Code session:
+
+```text
+/plugin marketplace add colliery-io/brokkr
+/plugin install brokkr@brokkr
+```
+
+Then start a new session. The plugin is in [plugin/](./plugin/). The [plugin guide](https://colliery-io.github.io/brokkr/how-to/claude-code-plugin/) tells how to update and remove it.
+
 ## Project Structure
 
 Brokkr is implemented as a Rust workspace with multiple crates serving distinct roles. The `brokkr-broker` crate contains the central management service that exposes the REST API and coordinates resource distribution. The `brokkr-agent` crate implements the cluster agent that polls the broker and applies resources to Kubernetes. Shared data models live in `brokkr-models`, while common utilities like configuration parsing and PAK management are in `brokkr-utils`. The `charts/` directory contains Helm charts for deploying both components.
