@@ -643,6 +643,7 @@ A work order runs one time: an agent applies its YAML and watches it to its end.
 | `brokkr work-order list` | Lists the work orders that wait or run. |
 | `brokkr work-order history` | Lists the work orders that ended, newest first. |
 | `brokkr work-order status <ID>` | Shows the status of one work order, and its result when it has ended. |
+| `brokkr work-order wait <ID>` | Waits until a work order ends. The exit status gives the result. |
 | `brokkr work-order delete <ID>` | Deletes a work order that has not ended. |
 | `brokkr work-order logs <ID>` | Shows the retained pod log lines of a work order. |
 | `brokkr work-order events <ID>` | Shows the retained Kubernetes events of a work order. |
@@ -659,6 +660,9 @@ A work order runs one time: an agent applies its YAML and watches it to its end.
 | `--claim-timeout <SECONDS>` | How long an agent can hold the work order. After this time the broker gives it to the queue again. The broker's default is 3600. |
 | `--max-retries <N>` | How many times the broker tries again after a failure. The broker's default is 3. |
 | `--backoff <SECONDS>` | The base of the wait before a new try. The first new try waits 2 times this value. The wait doubles for each new try after that: 4 times, then 8 times. The broker's default is 60. |
+| `--wait` | After the creation, wait until the work order ends, as [`brokkr work-order wait`](#brokkr-work-order-wait) does. The command prints the id first. The exit status gives the result. |
+| `--timeout <SECONDS>` | With `--wait`: the longest time to wait. When this time ends first, the command exits with `124`, and the work order continues. With no value, the wait has no time limit. |
+| `--interval <SECONDS>` | With `--wait`: the time between two requests for the status. The default is 5. |
 
 Give one target at least: `--agent`, `--label` or `--annotation`. An agent that matches one of the targets can claim the work order.
 
@@ -749,6 +753,51 @@ To see the lines of its pods, run: brokkr work-order logs 7c1f4a52-9d3e-4b8a-a6f
 ```
 
 These are `GET /api/v1/work-orders/{id}` and, for a work order that ended, `GET /api/v1/work-order-log/{id}`.
+
+#### `brokkr work-order wait`
+
+Waits until one work order ends, and exits with its result. Use it in a script or a CI job that must stop until the work order ends. `brokkr work-order create --wait` creates a work order and then waits in the same way.
+
+| Flag | Meaning |
+|------|---------|
+| `--timeout <SECONDS>` | The longest time to wait. When this time ends first, the command exits with `124`, and the work order continues. With no value, the wait has no time limit. |
+| `--interval <SECONDS>` | The time between two requests for the status. The default is 5. The minimum is 1. |
+
+The command asks the broker for the status at each interval. It prints one line when the status, the agent or the try changes. It does not print a line for each request. `PENDING`, `CLAIMED` and `RETRY_PENDING` do not end the wait: a work order can go back to the queue and an agent can claim it again. When the work order ends, the command shows the same text as `brokkr work-order status`.
+
+```bash
+brokkr work-order wait 7c1f4a52-9d3e-4b8a-a6f0-2e5d8c9b1a34 --timeout 7200
+```
+
+```
+waiting for work order 7c1f4a52-9d3e-4b8a-a6f0-2e5d8c9b1a34. The command asks the broker for its status each 5 seconds.
+2026-11-13T10:00:01Z PENDING: no agent has claimed the work order
+2026-11-13T10:00:11Z CLAIMED: agent "prod-1" runs the work order
+2026-11-13T10:42:16Z COMPLETED: the work order ended with success
+work order 7c1f4a52-9d3e-4b8a-a6f0-2e5d8c9b1a34
+type: custom
+owner: admin
+created: 2026-11-13T10:00:00+00:00
+status: COMPLETED at 2026-11-13T10:42:14+00:00. agent "prod-1" ran it. Tries after the first: 0.
+result: success
+message: Applied 1 resource(s). Job(s) default/load-test completed successfully.
+To see the lines of its pods, run: brokkr work-order logs 7c1f4a52-9d3e-4b8a-a6f0-2e5d8c9b1a34
+```
+
+When the broker does not answer, the wait continues. This applies to a connection error and to the answers `408`, `429`, `502`, `503` and `504`, for example while the broker restarts. The command prints one line, then waits longer after each failed request: 2, 4, 8 times the interval, at most 60 seconds. When the broker answers again, the command prints one line and uses the interval again. Each request has its own time limit of 30 seconds, so a wait of many hours does not stop because of the client. The command checks `--timeout` after each request, so the command can end some seconds after the limit.
+
+A claim of an agent ends after the claim timeout of the work order (`--claim-timeout` on create). For a work order that runs for hours, give a claim timeout that is longer than the run.
+
+Exit status:
+
+| Code | Meaning |
+|------|---------|
+| `0` | The work order is `COMPLETED`. |
+| `1` | The work order is `FAILED`. The command prints `error: work order <ID> ended with a failure: <message>` to stderr. Also `1` for each other error: no work order has the id, a refusal of the broker, or a work order that someone deleted before it ended. |
+| `124` | The time limit of `--timeout` ended first. The work order continues to run. The command prints the last status and the command to wait again. |
+| `2` | A usage error, for example `--timeout` on `create` with no `--wait`. |
+
+This is `GET /api/v1/work-orders/{id}` at each interval and, when the work order has ended, `GET /api/v1/work-order-log/{id}`.
 
 #### `brokkr work-order delete`
 
