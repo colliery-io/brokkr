@@ -308,6 +308,42 @@ pub async fn fetch_associated_stack_ids(
     Ok(stacks.into_iter().map(|s| s.id).collect())
 }
 
+/// Tells the broker that this agent removed the resources of a stack that
+/// left its stacks, or failed to (BROKKR-T-0425). `brokkr stack delete --wait`
+/// waits for this report. The broker records it only for a deleted stack: a
+/// stack that left by a target or label change gets 409, and a broker older
+/// than this report gets 404. Both are normal, so they log at debug level
+/// only. Any other error logs a warning. The agent never stops on it.
+pub async fn report_stack_removal(
+    client: &BrokkrClient,
+    agent: &Agent,
+    stack_id: Uuid,
+    outcome: Result<(), String>,
+) {
+    let (succeeded, message) = match outcome {
+        Ok(()) => (true, None),
+        Err(e) => (false, Some(e)),
+    };
+    match client
+        .report_stack_removal(agent.id, stack_id, succeeded, message)
+        .await
+    {
+        Ok(()) => info!(%stack_id, succeeded, "reported the removal of the stack to the broker"),
+        Err(e) if is_expected_removal_refusal(e.status().map(|s| s.as_u16())) => debug!(
+            %stack_id,
+            "the broker recorded no removal report (the stack is not deleted, or the broker is older): {}",
+            e
+        ),
+        Err(e) => warn!(%stack_id, "could not report the removal of the stack: {}", e),
+    }
+}
+
+/// 404 (a broker without the removal report) and 409 (the stack is not
+/// deleted) are expected answers to a removal report.
+fn is_expected_removal_refusal(status: Option<u16>) -> bool {
+    matches!(status, Some(404) | Some(409))
+}
+
 /// The ids of the deployment objects this agent serves now: the latest
 /// object of each stack the broker associates with it, deployed or not
 /// (`GET /agents/{id}/target-state?mode=full`). This is the set the health
@@ -857,5 +893,23 @@ mod identity_tests {
             .to_string();
         assert!(err.contains("cluster \"us-east-1\""), "{err}");
         assert!(err.contains("broker.clusterName"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod removal_report_tests {
+    use super::is_expected_removal_refusal;
+
+    #[test]
+    fn an_old_broker_or_a_stack_that_is_not_deleted_is_expected() {
+        assert!(is_expected_removal_refusal(Some(404)));
+        assert!(is_expected_removal_refusal(Some(409)));
+    }
+
+    #[test]
+    fn other_answers_are_not_expected() {
+        assert!(!is_expected_removal_refusal(Some(403)));
+        assert!(!is_expected_removal_refusal(Some(500)));
+        assert!(!is_expected_removal_refusal(None));
     }
 }

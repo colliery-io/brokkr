@@ -41,7 +41,8 @@ use crate::types::{
     CreateAgentResponse, CreateDeploymentObjectRequest, CreateGeneratorResponse,
     CreateWorkOrderRequest, DeploymentObject, ErrorResponse, Generator, K8sEventHistoryResponse,
     NewAgentLabel, NewAgentTarget, NewGenerator, NewStack, PodLogHistoryResponse, Stack,
-    StackHealthResponse, WorkOrder, WorkOrderLog, WorkOrderTargeting, WsConnectionsResponse,
+    StackHealthResponse, StackRemovalRequest, StackRemovalResponse, WorkOrder, WorkOrderLog,
+    WorkOrderTargeting, WsConnectionsResponse,
 };
 use chrono::{DateTime, Utc};
 use std::path::Path;
@@ -733,6 +734,44 @@ impl BrokkrClient {
             .send()
             .await?
             .into_inner())
+    }
+
+    /// The removal of a stack (BROKKR-T-0425): before the delete, the agents
+    /// that serve it; after the delete, the newest removal report of each
+    /// agent. Works for a deleted stack, so give the id. An admin, or the
+    /// generator that owns the stack.
+    pub async fn stack_removal(&self, stack_id: Uuid) -> Result<StackRemovalResponse, BrokkrError> {
+        Ok(self
+            .inner
+            .get_stack_removal()
+            .id(stack_id)
+            .send()
+            .await?
+            .into_inner())
+    }
+
+    /// An agent reports that it removed the resources of a deleted stack, or
+    /// that it failed to (BROKKR-T-0425). `succeeded` false records a
+    /// FAILURE with `message`. The agent itself, or an admin.
+    pub async fn report_stack_removal(
+        &self,
+        agent_id: Uuid,
+        stack_id: Uuid,
+        succeeded: bool,
+        message: Option<String>,
+    ) -> Result<(), BrokkrError> {
+        let status = if succeeded { "SUCCESS" } else { "FAILURE" };
+        self.inner
+            .report_stack_removal()
+            .id(agent_id)
+            .stack_id(stack_id)
+            .body(StackRemovalRequest {
+                status: status.to_string(),
+                message,
+            })
+            .send()
+            .await?;
+        Ok(())
     }
 
     /// The deployment objects of a stack, newest first: an admin, or the
