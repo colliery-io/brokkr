@@ -406,6 +406,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/{id}/stacks/{stack_id}/removal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["report_stack_removal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/{id}/target-state": {
         parameters: {
             query?: never;
@@ -853,6 +869,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["list_telemetry_logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/stacks/{id}/removal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_stack_removal"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2472,6 +2504,56 @@ export interface components {
             /**
              * Format: uuid
              * @description ID of the stack this label is associated with.
+             */
+            stack_id: string;
+        };
+        /** @description The newest removal report of one agent. */
+        StackRemovalReport: {
+            /**
+             * Format: uuid
+             * @description The agent that reported.
+             */
+            agent_id: string;
+            /** @description Optional detail from the agent. */
+            message?: string | null;
+            /**
+             * Format: date-time
+             * @description When the broker recorded the report.
+             */
+            reported_at: string;
+            /** @description `SUCCESS` or `FAILURE`. */
+            status: string;
+        };
+        /**
+         * @description The report of an agent: it removed the resources of a deleted stack, or it
+         *     failed to.
+         */
+        StackRemovalRequest: {
+            /** @description Optional detail, for example the error of a failed removal. */
+            message?: string | null;
+            /**
+             * @description `SUCCESS` or `FAILURE`.
+             * @example SUCCESS
+             */
+            status: string;
+        };
+        /** @description Where the removal of a stack is. */
+        StackRemovalResponse: {
+            /**
+             * @description The agents that serve the stack now, sorted by id. Empty after the
+             *     delete: read it before the delete to know which agents must report.
+             */
+            agents: string[];
+            /**
+             * Format: date-time
+             * @description When the stack was deleted; null while it is not deleted.
+             */
+            deleted_at?: string | null;
+            /** @description The newest removal report of each agent, sorted by agent id. */
+            reports: components["schemas"]["StackRemovalReport"][];
+            /**
+             * Format: uuid
+             * @description The stack.
              */
             stack_id: string;
         };
@@ -4356,6 +4438,80 @@ export interface operations {
             };
         };
     };
+    report_stack_removal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID of the agent that reports */
+                id: string;
+                /** @description ID of the deleted stack */
+                stack_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StackRemovalRequest"];
+            };
+        };
+        responses: {
+            /** @description Report recorded */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentEvent"];
+                };
+            };
+            /** @description Bad status */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forbidden: not this agent and not an admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Stack not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The stack is not deleted */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     get_target_state: {
         parameters: {
             query?: {
@@ -5467,6 +5623,8 @@ export interface operations {
             query?: {
                 /** @description Generator (generator) ID to scope the listing to. */
                 pak_id?: string | null;
+                /** @description List only the stacks that have this label. Repeat the parameter to give more labels: a stack must have each one */
+                label?: string[];
             };
             header?: never;
             path?: never;
@@ -5481,6 +5639,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Stack"][];
+                };
+            };
+            /** @description A label filter is empty */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Forbidden */
@@ -6302,6 +6469,56 @@ export interface operations {
             };
             /** @description Stack not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_stack_removal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID of the stack, deleted or not */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The agents of the stack and their removal reports */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StackRemovalResponse"];
+                };
+            };
+            /** @description Forbidden: not an admin, and not the generator that owns the stack */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Stack not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7581,6 +7798,8 @@ export interface operations {
                 status?: string;
                 /** @description Filter by work type */
                 work_type?: string;
+                /** @description List only the work orders that target this label. Repeat the parameter to give more labels: a work order must have each one */
+                label?: string[];
             };
             header?: never;
             path?: never;
@@ -7595,6 +7814,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkOrder"][];
+                };
+            };
+            /** @description A label filter is empty */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Forbidden - requires an admin PAK or a generator PAK */

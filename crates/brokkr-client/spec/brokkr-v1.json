@@ -2200,6 +2200,92 @@
         ],
         "type": "object"
       },
+      "StackRemovalReport": {
+        "description": "The newest removal report of one agent.",
+        "properties": {
+          "agent_id": {
+            "description": "The agent that reported.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "message": {
+            "description": "Optional detail from the agent.",
+            "nullable": true,
+            "type": "string"
+          },
+          "reported_at": {
+            "description": "When the broker recorded the report.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "description": "`SUCCESS` or `FAILURE`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "status",
+          "reported_at"
+        ],
+        "type": "object"
+      },
+      "StackRemovalRequest": {
+        "description": "The report of an agent: it removed the resources of a deleted stack, or it\nfailed to.",
+        "properties": {
+          "message": {
+            "description": "Optional detail, for example the error of a failed removal.",
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "description": "`SUCCESS` or `FAILURE`.",
+            "example": "SUCCESS",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "StackRemovalResponse": {
+        "description": "Where the removal of a stack is.",
+        "properties": {
+          "agents": {
+            "description": "The agents that serve the stack now, sorted by id. Empty after the\ndelete: read it before the delete to know which agents must report.",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "deleted_at": {
+            "description": "When the stack was deleted; null while it is not deleted.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "reports": {
+            "description": "The newest removal report of each agent, sorted by agent id.",
+            "items": {
+              "$ref": "#/components/schemas/StackRemovalReport"
+            },
+            "type": "array"
+          },
+          "stack_id": {
+            "description": "The stack.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stack_id",
+          "agents",
+          "reports"
+        ],
+        "type": "object"
+      },
       "StackTemplate": {
         "description": "Represents a stack template in the database.",
         "properties": {
@@ -5021,6 +5107,116 @@
         ]
       }
     },
+    "/agents/{id}/stacks/{stack_id}/removal": {
+      "post": {
+        "operationId": "report_stack_removal",
+        "parameters": [
+          {
+            "description": "ID of the agent that reports",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "ID of the deleted stack",
+            "in": "path",
+            "name": "stack_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StackRemovalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEvent"
+                }
+              }
+            },
+            "description": "Report recorded"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad status"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden: not this agent and not an admin"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Stack not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The stack is not deleted"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal server error"
+          }
+        },
+        "security": [
+          {
+            "admin_pak": []
+          },
+          {
+            "agent_pak": []
+          }
+        ],
+        "tags": [
+          "agent-events"
+        ]
+      }
+    },
     "/agents/{id}/target-state": {
       "get": {
         "operationId": "get_target_state",
@@ -6583,6 +6779,19 @@
               "nullable": true,
               "type": "string"
             }
+          },
+          {
+            "description": "List only the stacks that have this label. Repeat the parameter to give more labels: a stack must have each one",
+            "explode": true,
+            "in": "query",
+            "name": "label",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
           }
         ],
         "responses": {
@@ -6598,6 +6807,16 @@
               }
             },
             "description": "List of stacks (admin: all; generator: own)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A label filter is empty"
           },
           "403": {
             "content": {
@@ -7795,6 +8014,76 @@
         ],
         "tags": [
           "stack-telemetry"
+        ]
+      }
+    },
+    "/stacks/{id}/removal": {
+      "get": {
+        "operationId": "get_stack_removal",
+        "parameters": [
+          {
+            "description": "ID of the stack, deleted or not",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StackRemovalResponse"
+                }
+              }
+            },
+            "description": "The agents of the stack and their removal reports"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden: not an admin, and not the generator that owns the stack"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Stack not found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal server error"
+          }
+        },
+        "security": [
+          {
+            "admin_pak": []
+          },
+          {
+            "generator_pak": []
+          }
+        ],
+        "tags": [
+          "stacks"
         ]
       }
     },
@@ -9590,6 +9879,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "List only the work orders that target this label. Repeat the parameter to give more labels: a work order must have each one",
+            "explode": true,
+            "in": "query",
+            "name": "label",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
           }
         ],
         "responses": {
@@ -9605,6 +9907,16 @@
               }
             },
             "description": "The work orders the caller may read: each one for an admin, its own for a generator"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "A label filter is empty"
           },
           "403": {
             "content": {

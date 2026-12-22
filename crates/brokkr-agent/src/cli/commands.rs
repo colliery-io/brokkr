@@ -502,16 +502,20 @@ pub async fn start(
                                     .collect();
                                 for stack_id in &removed_stacks {
                                     info!(%stack_id, "stack removed from targets; cleaning up K8s resources");
-                                    if let Err(e) = k8s::api::delete_stack_resources(
+                                    let outcome = k8s::api::delete_stack_resources(
                                         &stack_id.to_string(),
                                         k8s_client.clone(),
                                         &agent.id,
                                         config.agent.watch_namespace.as_deref(),
                                     )
                                     .await
-                                    {
+                                    .map_err(|e| e.to_string());
+                                    if let Err(e) = &outcome {
                                         error!(%stack_id, "failed to clean up resources for removed stack: {}", e);
                                     }
+                                    // `brokkr stack delete --wait` waits for
+                                    // this report (BROKKR-T-0425).
+                                    broker::report_stack_removal(&sdk_client, &agent, *stack_id, outcome).await;
                                 }
                                 previous_stack_ids = current_stack_ids;
                             }

@@ -331,6 +331,14 @@ curl -s http://localhost:3000/api/v1/stacks/$STACK_ID \
 
 With the CLI, the owning generator or an admin runs `brokkr stack delete <stack>`. Each agent that has the stack removes its resources on its next poll.
 
+To make sure that the clusters are clean before the next step (for example, before the next test run), use `--wait`:
+
+```bash
+brokkr stack delete payments --wait --timeout 300
+```
+
+The command returns when each agent that has the stack reports that it removed the resources. It exits `0` when each agent removed them, `1` when an agent could not remove them, and `124` when the timeout stops the wait. An agent that is `INACTIVE` or offline does not remove resources: the command names it and does not wait for it. For all the details, see [`brokkr stack delete`](../../reference/cli/#brokkr-stack-delete).
+
 Brokkr uses soft deletion for stacks. When you delete a stack, it's marked with a `deleted_at` timestamp rather than being removed from the database:
 
 ```bash
@@ -343,7 +351,7 @@ Soft deletion does three things, atomically via a database trigger:
 - All of the stack's deployment objects are soft-deleted along with it
 - An empty deletion marker deployment object is inserted automatically
 
-The deletion marker is how cluster cleanup happens: agents targeting the stack receive it on their next poll and delete the stack's resources rather than apply them. No manual step is needed—deleting the stack is sufficient.
+No manual step is needed: deleting the stack is sufficient. On its next poll, each agent that had the stack sees that the stack is not in its stacks, and removes the resources of the stack. Then the agent sends a removal report to the broker (`POST /api/v1/agents/{id}/stacks/{stack_id}/removal`). The broker keeps the report on the deletion marker, so `GET /api/v1/stacks/{id}/removal` gives it after the delete.
 
 ### Understanding Deletion Markers
 

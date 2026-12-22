@@ -33,7 +33,9 @@ When a stack is soft-deleted, the system triggers several cascading operations t
 
 1. All deployment objects belonging to the stack are soft-deleted
 2. A special deletion marker deployment object is created with `is_deletion_marker: true`
-3. The deletion marker notifies agents to remove the resources from their clusters
+3. A trigger deletes the agent targets and the health records of the stack
+
+The stack leaves the stacks of each agent. On its next poll, each agent removes the resources of the stack, and reports the removal to the broker. The broker records the report as an agent event of type `REMOVE` on the deletion marker. Agent events stay after a soft delete, so `GET /api/v1/stacks/{id}/removal` gives the reports of a deleted stack. `brokkr stack delete --wait` uses them.
 
 ```sql
 -- Simplified trigger logic

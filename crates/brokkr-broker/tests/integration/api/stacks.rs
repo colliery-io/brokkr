@@ -1043,3 +1043,109 @@ async fn test_create_deployment_object_json_still_works() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::CREATED);
 }
+
+/// The ids of a `GET /stacks` answer, sorted.
+async fn list_stack_ids(app: axum::Router, uri: &str, pak: &str) -> (StatusCode, Vec<String>) {
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(uri)
+                .header("Authorization", pak)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    let mut ids: Vec<String> = json
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|s| s["id"].as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.sort();
+    (status, ids)
+}
+
+#[tokio::test]
+async fn test_list_stacks_by_label_and_generator_scope() {
+    // BROKKR-T-0426: ?label= repeats; a stack must have each label. A
+    // generator PAK still sees only its own stacks.
+    let fixture = TestFixture::new();
+    let app = fixture.create_test_router().with_state(fixture.dal.clone());
+    let admin_pak = fixture.admin_pak.clone();
+
+    let gen_a = fixture.create_test_generator(
+        "T0426 Generator A".to_string(),
+        None,
+        "t0426_a_hash".to_string(),
+    );
+    let (gen_a_pak, gen_a_hash) = create_pak().unwrap();
+    fixture
+        .dal
+        .generators()
+        .update_pak_hash(gen_a.id, gen_a_hash)
+        .unwrap();
+    let gen_b = fixture.create_test_generator(
+        "T0426 Generator B".to_string(),
+        None,
+        "t0426_b_hash".to_string(),
+    );
+
+    let a_both = fixture.create_test_stack("t0426-a-both".to_string(), None, gen_a.id);
+    fixture.create_test_stack_label(a_both.id, "run:t0426".to_string());
+    fixture.create_test_stack_label(a_both.id, "env:ci".to_string());
+    let a_one = fixture.create_test_stack("t0426-a-one".to_string(), None, gen_a.id);
+    fixture.create_test_stack_label(a_one.id, "run:t0426".to_string());
+    let b_both = fixture.create_test_stack("t0426-b-both".to_string(), None, gen_b.id);
+    fixture.create_test_stack_label(b_both.id, "run:t0426".to_string());
+    fixture.create_test_stack_label(b_both.id, "env:ci".to_string());
+    let _unlabeled = fixture.create_test_stack("t0426-none".to_string(), None, gen_a.id);
+    // A deleted stack with the labels is not listed.
+    let gone = fixture.create_test_stack("t0426-gone".to_string(), None, gen_a.id);
+    fixture.create_test_stack_label(gone.id, "run:t0426".to_string());
+    fixture.dal.stacks().soft_delete(gone.id).unwrap();
+
+    let both = "/api/v1/stacks?label=run:t0426&label=env:ci";
+    let one = "/api/v1/stacks?label=run:t0426";
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+
+    let (status, ids) = list_stack_ids(app.clone(), both, &admin_pak).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        ids,
+        sorted(vec![a_both.id.to_string(), b_both.id.to_string()])
+    );
+
+    let (_, ids) = list_stack_ids(app.clone(), one, &admin_pak).await;
+    assert_eq!(
+        ids,
+        sorted(vec![
+            a_both.id.to_string(),
+            a_one.id.to_string(),
+            b_both.id.to_string()
+        ])
+    );
+
+    // A generator PAK: its own stacks only, also with a label filter.
+    let (status, ids) = list_stack_ids(app.clone(), both, &gen_a_pak).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids, vec![a_both.id.to_string()]);
+
+    // The admin scope filter and the label filter go together.
+    let scoped = format!("/api/v1/stacks?pak_id={}&label=run:t0426", gen_b.id);
+    let (_, ids) = list_stack_ids(app.clone(), &scoped, &admin_pak).await;
+    assert_eq!(ids, vec![b_both.id.to_string()]);
+
+    // An empty label is refused.
+    let (status, _) = list_stack_ids(app, "/api/v1/stacks?label=", &admin_pak).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

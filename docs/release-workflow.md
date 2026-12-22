@@ -18,6 +18,8 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
+Before the tag, one commit bumps every manifest to the new version (lockstep): each crate, the charts, the SDK manifests, the OpenAPI spec, and the Claude Code plugin (`plugin/.claude-plugin/plugin.json` and its entry in `.claude-plugin/marketplace.json`). The `verify-version` job of `release.yml` fails the release when a crate, an SDK manifest or the plugin does not match the tag.
+
 Version tags must follow semantic versioning and start with `v`:
 - `v1.0.0` - Production release
 - `v1.0.0-rc1` - Release candidate (marked as pre-release)

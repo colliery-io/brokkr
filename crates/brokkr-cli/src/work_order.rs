@@ -21,7 +21,7 @@ use chrono::{DateTime, Utc};
 use clap::{ArgGroup, Args, Subcommand, ValueEnum};
 use uuid::Uuid;
 
-use crate::fleet::{parse_label, print_table};
+use crate::fleet::{OutputFormat, parse_label, print_json, print_table};
 
 /// The statuses of a work order that has ended. The broker answers them
 /// from the log.
@@ -42,8 +42,10 @@ pub enum WorkOrderCommand {
     ///
     /// An admin PAK lists all of them. A generator PAK lists the work
     /// orders of its generator. A work order that ended is not in this
-    /// list: use brokkr work-order history.
-    List,
+    /// list: use brokkr work-order history. Use --label to list only the
+    /// work orders that target each label. Use --output json to get the ids
+    /// for a script.
+    List(ListArgs),
 
     /// List the work orders that ended, newest first.
     ///
@@ -130,6 +132,21 @@ pub struct CreateArgs {
     backoff: Option<i32>,
 }
 
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    /// List only the work orders that target this label, in the form
+    /// key:value (for example run:abc). This is a label that you gave to
+    /// work-order create. Repeat the flag to give more labels: a work order
+    /// must have each one.
+    #[arg(long = "label", value_name = "LABEL", value_parser = parse_label)]
+    labels: Vec<String>,
+
+    /// The output format. table: one row for each work order. json: a JSON
+    /// array of the work orders, as the broker gives them, each with its id.
+    #[arg(long, value_enum, value_name = "FORMAT", default_value_t = OutputFormat::Table)]
+    output: OutputFormat,
+}
+
 /// How a work order ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ResultFilter {
@@ -194,11 +211,21 @@ pub fn parse_annotation(raw: &str) -> Result<(String, String), String> {
 pub async fn work_order(client: &BrokkrClient, command: WorkOrderCommand) -> Result<(), String> {
     match command {
         WorkOrderCommand::Create(args) => create(client, args).await,
-        WorkOrderCommand::List => {
+        WorkOrderCommand::List(args) => {
             let work_orders = client
-                .list_work_orders()
+                .list_work_orders_labeled(&args.labels)
                 .await
                 .map_err(|e| explain(&e, None))?;
+            if args.output == OutputFormat::Json {
+                return print_json(&work_orders);
+            }
+            if work_orders.is_empty() && !args.labels.is_empty() {
+                println!(
+                    "no work order that waits or runs has each label: {}",
+                    args.labels.join(", ")
+                );
+                return Ok(());
+            }
             if work_orders.is_empty() {
                 println!(
                     "no work orders wait or run. To see the ones that ended, run: \

@@ -124,6 +124,7 @@ impl WorkOrdersDAL<'_> {
     ///
     /// * `status` - Optional status filter (PENDING, CLAIMED, RETRY_PENDING).
     /// * `work_type` - Optional work type filter (e.g., "build").
+    /// * `labels` - Target labels; a work order must have each one (AND).
     ///
     /// # Returns
     ///
@@ -132,6 +133,7 @@ impl WorkOrdersDAL<'_> {
         &self,
         status: Option<&str>,
         work_type: Option<&str>,
+        labels: &[String],
     ) -> Result<Vec<WorkOrder>, diesel::result::Error> {
         let conn = &mut self.dal.conn()?;
 
@@ -143,6 +145,16 @@ impl WorkOrdersDAL<'_> {
 
         if let Some(wt) = work_type {
             query = query.filter(work_orders::work_type.eq(wt));
+        }
+
+        // The labels of a work order are its target labels: the one label
+        // concept of brokkr, the same as for stacks (BROKKR-T-0426).
+        for label in labels {
+            query = query.filter(diesel::dsl::exists(
+                work_order_labels::table
+                    .filter(work_order_labels::work_order_id.eq(work_orders::id))
+                    .filter(work_order_labels::label.eq(label.clone())),
+            ));
         }
 
         query
@@ -158,6 +170,7 @@ impl WorkOrdersDAL<'_> {
         owner_generator_id: Uuid,
         status: Option<&str>,
         work_type: Option<&str>,
+        labels: &[String],
     ) -> Result<Vec<WorkOrder>, diesel::result::Error> {
         let conn = &mut self.dal.conn()?;
 
@@ -171,6 +184,16 @@ impl WorkOrdersDAL<'_> {
 
         if let Some(wt) = work_type {
             query = query.filter(work_orders::work_type.eq(wt));
+        }
+
+        // The labels of a work order are its target labels: the one label
+        // concept of brokkr, the same as for stacks (BROKKR-T-0426).
+        for label in labels {
+            query = query.filter(diesel::dsl::exists(
+                work_order_labels::table
+                    .filter(work_order_labels::work_order_id.eq(work_orders::id))
+                    .filter(work_order_labels::label.eq(label.clone())),
+            ));
         }
 
         query
