@@ -415,6 +415,8 @@ diesel::table! {
         last_error -> Nullable<Text>,
         last_error_at -> Nullable<Timestamptz>,
         owner_generator_id -> Nullable<Uuid>,
+        renewed_at -> Nullable<Timestamptz>,
+        max_run_seconds -> Nullable<Int4>,
     }
 }
 

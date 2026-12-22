@@ -45,6 +45,17 @@ use diesel::prelude::*;
 use std::collections::HashSet;
 use uuid::Uuid;
 
+/// Why [`WorkOrdersDAL::renew`] did not renew a claim.
+#[derive(Debug)]
+pub enum RenewError {
+    /// No work order has the id: it ended, or it was deleted.
+    NotFound,
+    /// The work order exists, but the agent does not hold its claim.
+    ClaimLost,
+    /// The database failed.
+    Database(diesel::result::Error),
+}
+
 /// Data Access Layer for WorkOrder operations.
 pub struct WorkOrdersDAL<'a> {
     /// Reference to the main DAL instance.
@@ -517,6 +528,7 @@ impl WorkOrdersDAL<'_> {
             work_orders::status.eq(WORK_ORDER_STATUS_CLAIMED),
             work_orders::claimed_by.eq(agent_id),
             work_orders::claimed_at.eq(now),
+            work_orders::renewed_at.eq(None::<chrono::DateTime<Utc>>),
         ))
         .get_result(conn)?;
 
@@ -562,8 +574,51 @@ impl WorkOrdersDAL<'_> {
             work_orders::status.eq(WORK_ORDER_STATUS_PENDING),
             work_orders::claimed_by.eq(None::<Uuid>),
             work_orders::claimed_at.eq(None::<chrono::DateTime<Utc>>),
+            work_orders::renewed_at.eq(None::<chrono::DateTime<Utc>>),
         ))
         .get_result(conn)
+    }
+
+    /// Renews the claim of an agent on a work order (BROKKR-T-0424).
+    ///
+    /// The claim is stale when the later of `claimed_at` and `renewed_at` is
+    /// older than `claim_timeout_seconds`. A renewal sets `renewed_at` to now,
+    /// so an agent that renews keeps its claim for as long as the Job runs.
+    ///
+    /// Only the agent that holds the claim can renew it. An agent that lost
+    /// the claim (the row is PENDING or RETRY_PENDING again, or another agent
+    /// holds it) gets [`RenewError::ClaimLost`], and must not report a result:
+    /// the work order can run again on another agent.
+    pub fn renew(&self, work_order_id: Uuid, agent_id: Uuid) -> Result<WorkOrder, RenewError> {
+        let conn = &mut self.dal.conn().map_err(RenewError::Database)?;
+
+        let renewed: Option<WorkOrder> = diesel::update(
+            work_orders::table
+                .filter(work_orders::id.eq(work_order_id))
+                .filter(work_orders::status.eq(WORK_ORDER_STATUS_CLAIMED))
+                .filter(work_orders::claimed_by.eq(agent_id)),
+        )
+        .set(work_orders::renewed_at.eq(Utc::now()))
+        .get_result(conn)
+        .optional()
+        .map_err(RenewError::Database)?;
+
+        if let Some(work_order) = renewed {
+            return Ok(work_order);
+        }
+
+        let exists = work_orders::table
+            .filter(work_orders::id.eq(work_order_id))
+            .select(work_orders::id)
+            .first::<Uuid>(conn)
+            .optional()
+            .map_err(RenewError::Database)?
+            .is_some();
+        if exists {
+            Err(RenewError::ClaimLost)
+        } else {
+            Err(RenewError::NotFound)
+        }
     }
 
     // =========================================================================
@@ -695,6 +750,7 @@ impl WorkOrdersDAL<'_> {
                         work_orders::next_retry_after.eq(next_retry),
                         work_orders::claimed_by.eq(None::<Uuid>),
                         work_orders::claimed_at.eq(None::<chrono::DateTime<Utc>>),
+                        work_orders::renewed_at.eq(None::<chrono::DateTime<Utc>>),
                         work_orders::last_error.eq(&error_message),
                         work_orders::last_error_at.eq(now),
                     ))
@@ -790,7 +846,10 @@ impl WorkOrdersDAL<'_> {
 
     /// Resets stale claimed work orders to PENDING.
     ///
-    /// A claim is stale if: claimed_at + claim_timeout_seconds < NOW()
+    /// A claim is stale if:
+    /// GREATEST(claimed_at, renewed_at) + claim_timeout_seconds < NOW().
+    /// GREATEST ignores a NULL `renewed_at`, so a claim that is never renewed
+    /// (an agent older than BROKKR-T-0424) is stale at the same time as before.
     ///
     /// This should be called periodically by a background job.
     ///
@@ -805,9 +864,10 @@ impl WorkOrdersDAL<'_> {
         // arithmetic with columns in WHERE clauses easily
         diesel::sql_query(
             "UPDATE work_orders
-             SET status = 'PENDING', claimed_by = NULL, claimed_at = NULL, updated_at = NOW()
+             SET status = 'PENDING', claimed_by = NULL, claimed_at = NULL, renewed_at = NULL,
+                 updated_at = NOW()
              WHERE status = 'CLAIMED'
-             AND claimed_at + (claim_timeout_seconds || ' seconds')::INTERVAL < $1",
+             AND GREATEST(claimed_at, renewed_at) + (claim_timeout_seconds || ' seconds')::INTERVAL < $1",
         )
         .bind::<diesel::sql_types::Timestamptz, _>(now)
         .execute(conn)

@@ -220,3 +220,77 @@ pub async fn complete_work_order(
         }
     }
 }
+
+/// What the broker said to a claim renewal (BROKKR-T-0424).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenewReply {
+    /// 200: the agent holds the claim, and the claim timeout starts again.
+    Renewed,
+    /// 404: no work order has the id. On the first renewal, this is a
+    /// broker without the renew route (older than BROKKR-T-0424).
+    NotFound,
+    /// 409: the work order exists, but the agent does not hold its claim.
+    ClaimLost,
+    /// Any other error (transport, 5xx, 403). A later renewal can succeed.
+    Transient,
+}
+
+impl RenewReply {
+    /// The reply for an HTTP status of a failed renewal.
+    pub fn from_error_status(status: Option<u16>) -> Self {
+        match status {
+            Some(404) => RenewReply::NotFound,
+            Some(409) => RenewReply::ClaimLost,
+            _ => RenewReply::Transient,
+        }
+    }
+}
+
+/// Renews the claim of the agent on a work order.
+pub async fn renew_claim(client: &BrokkrClient, agent: &Agent, work_order_id: Uuid) -> RenewReply {
+    let body = brokkr_client::types::RenewWorkOrderClaimRequest { agent_id: agent.id };
+    match client
+        .api()
+        .renew_work_order_claim()
+        .id(work_order_id)
+        .body(body)
+        .send()
+        .await
+    {
+        Ok(_) => {
+            debug!("Renewed claim on work order {}", work_order_id);
+            RenewReply::Renewed
+        }
+        Err(raw) => {
+            let wrapped = BrokkrError::from(raw);
+            let reply = RenewReply::from_error_status(status_u16(&wrapped));
+            if reply == RenewReply::Transient {
+                warn!(
+                    "Failed to renew claim on work order {}: {}",
+                    work_order_id, wrapped
+                );
+            }
+            reply
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RenewReply;
+
+    #[test]
+    fn renew_reply_maps_statuses() {
+        assert_eq!(
+            RenewReply::from_error_status(Some(404)),
+            RenewReply::NotFound
+        );
+        assert_eq!(
+            RenewReply::from_error_status(Some(409)),
+            RenewReply::ClaimLost
+        );
+        for other in [Some(403), Some(500), Some(502), Some(503), None] {
+            assert_eq!(RenewReply::from_error_status(other), RenewReply::Transient);
+        }
+    }
+}

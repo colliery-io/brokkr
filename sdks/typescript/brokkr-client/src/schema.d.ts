@@ -1255,6 +1255,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/work-orders/{id}/renew": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["renew_work_order_claim"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -1750,6 +1766,13 @@ export interface components {
             claim_timeout_seconds?: number | null;
             /** Format: int32 */
             max_retries?: number | null;
+            /**
+             * Format: int32
+             * @description Maximum run time in seconds. The agent stops watching at this time
+             *     and reports a failure. No value: no limit while the agent renews its
+             *     claim.
+             */
+            max_run_seconds?: number | null;
             target_agent_ids?: string[] | null;
             targeting?: components["schemas"]["WorkOrderTargeting"];
             work_type: string;
@@ -2389,6 +2412,13 @@ export interface components {
             lines: components["schemas"]["AgentPodLog"][];
             retention: components["schemas"]["RetentionInfo"];
         };
+        RenewWorkOrderClaimRequest: {
+            /**
+             * Format: uuid
+             * @description The agent that holds the claim.
+             */
+            agent_id: string;
+        };
         /** @description Health status for an individual Kubernetes resource. */
         ResourceHealth: {
             /** @description Resource kind (e.g., Deployment, StatefulSet). */
@@ -2979,6 +3009,13 @@ export interface components {
              */
             max_retries: number;
             /**
+             * Format: int32
+             * @description Maximum run time in seconds. The agent stops watching at this time and
+             *     reports a failure. No value: no limit while the agent renews its claim.
+             * @example null
+             */
+            max_run_seconds?: number | null;
+            /**
              * Format: date-time
              * @description Timestamp when RETRY_PENDING work order becomes PENDING again.
              * @example null
@@ -2991,6 +3028,14 @@ export interface components {
              * @example null
              */
             owner_generator_id?: string | null;
+            /**
+             * Format: date-time
+             * @description Timestamp of the last claim renewal by the agent that holds the claim.
+             *     The claim is stale when the later of `claimed_at` and `renewed_at` is
+             *     older than `claim_timeout_seconds` (BROKKR-T-0424).
+             * @example null
+             */
+            renewed_at?: string | null;
             /**
              * Format: int32
              * @description Current retry count.
@@ -8211,6 +8256,69 @@ export interface operations {
             };
             /** @description Work order not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    renew_work_order_claim: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Work order ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenewWorkOrderClaimRequest"];
+            };
+        };
+        responses: {
+            /** @description Claim renewed: the claim timeout starts again from now */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkOrder"];
+                };
+            };
+            /** @description Forbidden - the agent PAK does not match the agent ID */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Work order not found: it ended or was deleted */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The agent does not hold the claim: the work order went back to PENDING or another agent claimed it. The agent must stop and must not report a result. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

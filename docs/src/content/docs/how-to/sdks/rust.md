@@ -181,7 +181,7 @@ let events = client.work_order_events(work_order.id, Some(10)).await?;
 client.delete_work_order(work_order.id).await?;
 ```
 
-`NewWorkOrderSpec` also takes `labels` and `annotations`: an agent with one of them can have the work order, if it is registered with the generator. It takes `claim_timeout_seconds`, `max_retries` and `backoff_seconds` too. Each method returns `BrokkrError` for a refusal; match on `.code()`.
+`NewWorkOrderSpec` also takes `labels` and `annotations`: an agent with one of them can have the work order, if it is registered with the generator. It takes `claim_timeout_seconds`, `max_run_seconds`, `max_retries` and `backoff_seconds` too. Each method returns `BrokkrError` for a refusal; match on `.code()`.
 
 The broker refuses with a stable `code`:
 

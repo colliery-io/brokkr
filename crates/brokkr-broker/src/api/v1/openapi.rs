@@ -36,7 +36,8 @@ use crate::api::v1::webhooks::{
     UpdateWebhookRequest, WebhookDeliveryFeedItem, WebhookResponse,
 };
 use crate::api::v1::work_orders::{
-    ClaimWorkOrderRequest, CompleteWorkOrderRequest, CreateWorkOrderRequest, WorkOrderTargeting,
+    ClaimWorkOrderRequest, CompleteWorkOrderRequest, CreateWorkOrderRequest,
+    RenewWorkOrderClaimRequest, WorkOrderTargeting,
 };
 use crate::api::v1::{
     admin, agent_events, agents, auth, deployment_objects, diagnostics, fleet, generators, health,
@@ -150,6 +151,7 @@ use utoipa_swagger_ui::SwaggerUi;
         work_orders::get_work_order,
         work_orders::delete_work_order,
         work_orders::claim_work_order,
+        work_orders::renew_work_order_claim,
         work_orders::list_work_order_events,
         work_orders::list_work_order_logs,
         work_orders::complete_work_order,
@@ -223,6 +225,7 @@ use utoipa_swagger_ui::SwaggerUi;
             CreateWorkOrderRequest,
             WorkOrderTargeting,
             ClaimWorkOrderRequest,
+            RenewWorkOrderClaimRequest,
             CompleteWorkOrderRequest,
             DeploymentHealth,
             HealthSummary,

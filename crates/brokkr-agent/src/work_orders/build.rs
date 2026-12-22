@@ -40,7 +40,7 @@ const CONDITION_SUCCEEDED: &str = "Succeeded";
 
 /// Upper bound on the BuildRun watch (15 minutes), whatever the claim timeout.
 /// A shorter claim timeout shortens the watch; see [`build_watch_budget`].
-const BUILD_TIMEOUT_SECS: u64 = 900;
+pub(crate) const BUILD_TIMEOUT_SECS: u64 = 900;
 
 /// Polling interval for build status checks
 const STATUS_POLL_INTERVAL_SECS: u64 = 5;
@@ -452,8 +452,9 @@ fn build_watch_expired_error(namespace: &str, name: &str) -> WorkOrderOutcomeErr
     WorkOrderOutcomeError::non_retryable(format!(
         "BuildRun {namespace}/{name} did not finish within the watch window and was still \
          running when the agent stopped watching. The window is at most {BUILD_TIMEOUT_SECS} \
-         seconds and is bounded below the work order's claim_timeout_seconds, so the order \
-         cannot be reclaimed and built again while this BuildRun is still going. The BuildRun \
+         seconds and the work order's max_run_seconds. When the broker cannot renew claims, \
+         it is also bounded below claim_timeout_seconds, so the order cannot be reclaimed \
+         and built again while this BuildRun is still going. The BuildRun \
          was NOT cancelled and its final outcome is unknown to Brokkr. This is not a report \
          that the build failed."
     ))

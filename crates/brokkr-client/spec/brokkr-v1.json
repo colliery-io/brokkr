@@ -868,6 +868,12 @@
             "nullable": true,
             "type": "integer"
           },
+          "max_run_seconds": {
+            "description": "Maximum run time in seconds. The agent stops watching at this time\nand reports a failure. No value: no limit while the agent renews its\nclaim.",
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
           "target_agent_ids": {
             "items": {
               "format": "uuid",
@@ -1998,6 +2004,19 @@
         ],
         "type": "object"
       },
+      "RenewWorkOrderClaimRequest": {
+        "properties": {
+          "agent_id": {
+            "description": "The agent that holds the claim.",
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id"
+        ],
+        "type": "object"
+      },
       "ResourceHealth": {
         "description": "Health status for an individual Kubernetes resource.",
         "properties": {
@@ -2951,6 +2970,13 @@
             "format": "int32",
             "type": "integer"
           },
+          "max_run_seconds": {
+            "description": "Maximum run time in seconds. The agent stops watching at this time and\nreports a failure. No value: no limit while the agent renews its claim.",
+            "example": "null",
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
           "next_retry_after": {
             "description": "Timestamp when RETRY_PENDING work order becomes PENDING again.",
             "example": "null",
@@ -2962,6 +2988,13 @@
             "description": "The generator that owns this work order: the one that created it.\nNo value means an admin owns it (BROKKR-A-0013).",
             "example": "null",
             "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "renewed_at": {
+            "description": "Timestamp of the last claim renewal by the agent that holds the claim.\nThe claim is stale when the later of `claimed_at` and `renewed_at` is\nolder than `claim_timeout_seconds` (BROKKR-T-0424).",
+            "example": "null",
+            "format": "date-time",
             "nullable": true,
             "type": "string"
           },
@@ -10502,6 +10535,96 @@
           }
         ],
         "summary": "The pod log lines of the job of a work order, newest first.",
+        "tags": [
+          "work-orders"
+        ]
+      }
+    },
+    "/work-orders/{id}/renew": {
+      "post": {
+        "operationId": "renew_work_order_claim",
+        "parameters": [
+          {
+            "description": "Work order ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenewWorkOrderClaimRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkOrder"
+                }
+              }
+            },
+            "description": "Claim renewed: the claim timeout starts again from now"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden - the agent PAK does not match the agent ID"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Work order not found: it ended or was deleted"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The agent does not hold the claim: the work order went back to PENDING or another agent claimed it. The agent must stop and must not report a result."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal server error"
+          }
+        },
+        "security": [
+          {
+            "admin_pak": []
+          },
+          {
+            "agent_pak": []
+          }
+        ],
         "tags": [
           "work-orders"
         ]

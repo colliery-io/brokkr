@@ -14,6 +14,7 @@ use crate::api::v1::stacks::{
     clamp_since, retention_info,
 };
 use crate::dal::DAL;
+use crate::dal::work_orders::RenewError;
 use crate::utils::audit;
 use crate::ws::{ConnectionRegistry, push_work_order};
 use axum::{
@@ -47,6 +48,7 @@ pub fn routes() -> Router<DAL> {
             get(get_work_order).delete(delete_work_order),
         )
         .route("/work-orders/:id/claim", post(claim_work_order))
+        .route("/work-orders/:id/renew", post(renew_work_order_claim))
         .route("/work-orders/:id/events", get(list_work_order_events))
         .route("/work-orders/:id/logs", get(list_work_order_logs))
         .route("/work-orders/:id/complete", post(complete_work_order))
@@ -188,6 +190,11 @@ pub struct CreateWorkOrderRequest {
     pub backoff_seconds: Option<i32>,
     #[serde(default)]
     pub claim_timeout_seconds: Option<i32>,
+    /// Maximum run time in seconds. The agent stops watching at this time
+    /// and reports a failure. No value: no limit while the agent renews its
+    /// claim.
+    #[serde(default)]
+    pub max_run_seconds: Option<i32>,
     #[serde(default)]
     pub targeting: Option<WorkOrderTargeting>,
     #[serde(default)]
@@ -206,6 +213,12 @@ pub struct WorkOrderTargeting {
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct ClaimWorkOrderRequest {
+    pub agent_id: Uuid,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct RenewWorkOrderClaimRequest {
+    /// The agent that holds the claim.
     pub agent_id: Uuid,
 }
 
@@ -420,6 +433,7 @@ async fn create_work_order(
         request.backoff_seconds,
         request.claim_timeout_seconds,
     )
+    .and_then(|w| w.with_max_run_seconds(request.max_run_seconds))
     .map_err(|e| ApiError::bad_request("invalid_work_order", e))?
     // The owner is the caller: a generator, or an admin (no generator id).
     .owned_by(owner);
@@ -583,6 +597,8 @@ async fn get_work_order(
         last_error,
         last_error_at,
         owner_generator_id: log_entry.owner_generator_id,
+        renewed_at: None,
+        max_run_seconds: None,
     }))
 }
 
@@ -769,6 +785,63 @@ async fn claim_work_order(
         Err(e) => {
             error!("Failed to claim work order {}: {:?}", id, e);
             Err(ApiError::internal("failed to claim work order"))
+        }
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/work-orders/{id}/renew",
+    tag = "work-orders",
+    params(("id" = Uuid, Path, description = "Work order ID")),
+    request_body = RenewWorkOrderClaimRequest,
+    responses(
+        (status = 200, description = "Claim renewed: the claim timeout starts again from now", body = WorkOrder),
+        (status = 403, description = "Forbidden - the agent PAK does not match the agent ID", body = ErrorResponse),
+        (status = 404, description = "Work order not found: it ended or was deleted", body = ErrorResponse),
+        (status = 409, description = "The agent does not hold the claim: the work order went back to PENDING or another agent claimed it. The agent must stop and must not report a result.", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse),
+    ),
+    security(("admin_pak" = []), ("agent_pak" = []))
+)]
+async fn renew_work_order_claim(
+    State(dal): State<DAL>,
+    Extension(auth_payload): Extension<AuthPayload>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<RenewWorkOrderClaimRequest>,
+) -> Result<Json<WorkOrder>, ApiError> {
+    debug!(
+        "Handling request to renew the claim on work order {} by agent {}",
+        id, request.agent_id
+    );
+
+    if !auth_payload.admin && auth_payload.agent != Some(request.agent_id) {
+        warn!("Unauthorized attempt to renew a work order claim");
+        return Err(ApiError::forbidden(
+            "agent_pak_mismatch",
+            "agent PAK does not match the agent ID",
+        ));
+    }
+
+    match dal.work_orders().renew(id, request.agent_id) {
+        Ok(work_order) => Ok(Json(work_order)),
+        Err(RenewError::NotFound) => Err(ApiError::not_found(
+            "work_order_not_found",
+            "work order not found",
+        )),
+        Err(RenewError::ClaimLost) => {
+            warn!(
+                "Agent {} tried to renew work order {} but does not hold its claim",
+                request.agent_id, id
+            );
+            Err(ApiError::conflict(
+                "work_order_claim_lost",
+                "the agent does not hold the claim on this work order",
+            ))
+        }
+        Err(RenewError::Database(e)) => {
+            error!("Failed to renew claim on work order {}: {:?}", id, e);
+            Err(ApiError::internal("failed to renew work order claim"))
         }
     }
 }

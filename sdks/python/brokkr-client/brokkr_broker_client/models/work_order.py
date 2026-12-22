@@ -43,10 +43,16 @@ class WorkOrder:
         claimed_by (None | Unset | UUID): ID of the agent that claimed this work order (if any). Example: null.
         last_error (None | str | Unset): Most recent error message from failed execution attempt. Example: null.
         last_error_at (datetime.datetime | None | Unset): Timestamp of the most recent failure. Example: null.
+        max_run_seconds (int | None | Unset): Maximum run time in seconds. The agent stops watching at this time and
+            reports a failure. No value: no limit while the agent renews its claim. Example: null.
         next_retry_after (datetime.datetime | None | Unset): Timestamp when RETRY_PENDING work order becomes PENDING
             again. Example: null.
         owner_generator_id (None | Unset | UUID): The generator that owns this work order: the one that created it.
             No value means an admin owns it (BROKKR-A-0013). Example: null.
+        renewed_at (datetime.datetime | None | Unset): Timestamp of the last claim renewal by the agent that holds the
+            claim.
+            The claim is stale when the later of `claimed_at` and `renewed_at` is
+            older than `claim_timeout_seconds` (BROKKR-T-0424). Example: null.
     """
 
     backoff_seconds: int
@@ -63,8 +69,10 @@ class WorkOrder:
     claimed_by: None | Unset | UUID = UNSET
     last_error: None | str | Unset = UNSET
     last_error_at: datetime.datetime | None | Unset = UNSET
+    max_run_seconds: int | None | Unset = UNSET
     next_retry_after: datetime.datetime | None | Unset = UNSET
     owner_generator_id: None | Unset | UUID = UNSET
+    renewed_at: datetime.datetime | None | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -118,6 +126,12 @@ class WorkOrder:
         else:
             last_error_at = self.last_error_at
 
+        max_run_seconds: int | None | Unset
+        if isinstance(self.max_run_seconds, Unset):
+            max_run_seconds = UNSET
+        else:
+            max_run_seconds = self.max_run_seconds
+
         next_retry_after: None | str | Unset
         if isinstance(self.next_retry_after, Unset):
             next_retry_after = UNSET
@@ -133,6 +147,14 @@ class WorkOrder:
             owner_generator_id = str(self.owner_generator_id)
         else:
             owner_generator_id = self.owner_generator_id
+
+        renewed_at: None | str | Unset
+        if isinstance(self.renewed_at, Unset):
+            renewed_at = UNSET
+        elif isinstance(self.renewed_at, datetime.datetime):
+            renewed_at = self.renewed_at.isoformat()
+        else:
+            renewed_at = self.renewed_at
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -158,10 +180,14 @@ class WorkOrder:
             field_dict["last_error"] = last_error
         if last_error_at is not UNSET:
             field_dict["last_error_at"] = last_error_at
+        if max_run_seconds is not UNSET:
+            field_dict["max_run_seconds"] = max_run_seconds
         if next_retry_after is not UNSET:
             field_dict["next_retry_after"] = next_retry_after
         if owner_generator_id is not UNSET:
             field_dict["owner_generator_id"] = owner_generator_id
+        if renewed_at is not UNSET:
+            field_dict["renewed_at"] = renewed_at
 
         return field_dict
 
@@ -248,6 +274,15 @@ class WorkOrder:
 
         last_error_at = _parse_last_error_at(d.pop("last_error_at", UNSET))
 
+        def _parse_max_run_seconds(data: object) -> int | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(int | None | Unset, data)
+
+        max_run_seconds = _parse_max_run_seconds(d.pop("max_run_seconds", UNSET))
+
         def _parse_next_retry_after(data: object) -> datetime.datetime | None | Unset:
             if data is None:
                 return data
@@ -282,6 +317,23 @@ class WorkOrder:
 
         owner_generator_id = _parse_owner_generator_id(d.pop("owner_generator_id", UNSET))
 
+        def _parse_renewed_at(data: object) -> datetime.datetime | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, str):
+                    raise TypeError()
+                renewed_at_type_0 = isoparse(data)
+
+                return renewed_at_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(datetime.datetime | None | Unset, data)
+
+        renewed_at = _parse_renewed_at(d.pop("renewed_at", UNSET))
+
         work_order = cls(
             backoff_seconds=backoff_seconds,
             claim_timeout_seconds=claim_timeout_seconds,
@@ -297,8 +349,10 @@ class WorkOrder:
             claimed_by=claimed_by,
             last_error=last_error,
             last_error_at=last_error_at,
+            max_run_seconds=max_run_seconds,
             next_retry_after=next_retry_after,
             owner_generator_id=owner_generator_id,
+            renewed_at=renewed_at,
         )
 
         work_order.additional_properties = d

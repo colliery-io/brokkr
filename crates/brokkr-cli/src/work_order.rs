@@ -132,11 +132,18 @@ pub struct CreateArgs {
     #[arg(long = "annotation", value_name = "KEY=VALUE", value_parser = parse_annotation)]
     annotations: Vec<(String, String)>,
 
-    /// How long an agent can hold the work order, in seconds. After this
-    /// time the broker gives the work order to the queue again. The
+    /// How long an agent can be silent, in seconds. The agent renews its
+    /// claim while the work runs. When the agent does not renew for this
+    /// time, the broker gives the work order to the queue again. The
     /// broker's default is 3600.
     #[arg(long = "claim-timeout", value_name = "SECONDS")]
     claim_timeout: Option<i32>,
+
+    /// The longest time the work can run, in seconds. After this time the
+    /// agent stops and reports a failure. The Job continues on the cluster.
+    /// Default: no limit.
+    #[arg(long = "max-run", value_name = "SECONDS")]
+    max_run: Option<i32>,
 
     /// How many times the broker tries again after a failure. The broker's
     /// default is 3.
@@ -486,6 +493,7 @@ async fn create(client: &BrokkrClient, args: CreateArgs) -> Result<(), String> {
             labels: args.labels.clone(),
             annotations: args.annotations.clone(),
             claim_timeout_seconds: args.claim_timeout,
+            max_run_seconds: args.max_run,
             max_retries: args.max_retries,
             backoff_seconds: args.backoff,
         })
@@ -1065,10 +1073,16 @@ pub fn status_report(
                     None => String::new(),
                 }
             ));
+            if let Some(at) = work_order.renewed_at {
+                out.push_str(&format!("last renewal: {}\n", at.to_rfc3339()));
+            }
             out.push_str(&format!(
-                "The agent can hold it for {} seconds.\n",
+                "The agent loses it when it is silent for {} seconds.\n",
                 work_order.claim_timeout_seconds
             ));
+            if let Some(max_run) = work_order.max_run_seconds {
+                out.push_str(&format!("The run can take {max_run} seconds at most.\n"));
+            }
         }
         ("RETRY_PENDING", None) => {
             out.push_str(&format!(
@@ -1127,6 +1141,8 @@ mod tests {
             last_error: None,
             last_error_at: None,
             owner_generator_id: owner,
+            renewed_at: None,
+            max_run_seconds: None,
         }
     }
 
@@ -1415,7 +1431,25 @@ mod tests {
             )),
             "{running}"
         );
-        assert!(running.contains("hold it for 3600 seconds"), "{running}");
+        assert!(
+            running.contains("loses it when it is silent for 3600 seconds"),
+            "{running}"
+        );
+        assert!(!running.contains("last renewal"), "{running}");
+        assert!(!running.contains("at most"), "{running}");
+
+        // A renewed claim with a maximum run time (BROKKR-T-0424).
+        claimed.renewed_at = Some(at(30));
+        claimed.max_run_seconds = Some(7200);
+        let renewed = status_report(&claimed, None, &none, &agents);
+        assert!(
+            renewed.contains(&format!("last renewal: {}\n", at(30).to_rfc3339())),
+            "{renewed}"
+        );
+        assert!(
+            renewed.contains("The run can take 7200 seconds at most.\n"),
+            "{renewed}"
+        );
 
         let mut retry = pending(None);
         retry.status = "RETRY_PENDING".to_string();

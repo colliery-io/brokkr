@@ -25,6 +25,9 @@ class CreateWorkOrderRequest:
         backoff_seconds (int | None | Unset):
         claim_timeout_seconds (int | None | Unset):
         max_retries (int | None | Unset):
+        max_run_seconds (int | None | Unset): Maximum run time in seconds. The agent stops watching at this time
+            and reports a failure. No value: no limit while the agent renews its
+            claim.
         target_agent_ids (list[UUID] | None | Unset):
         targeting (WorkOrderTargeting | Unset):
     """
@@ -34,6 +37,7 @@ class CreateWorkOrderRequest:
     backoff_seconds: int | None | Unset = UNSET
     claim_timeout_seconds: int | None | Unset = UNSET
     max_retries: int | None | Unset = UNSET
+    max_run_seconds: int | None | Unset = UNSET
     target_agent_ids: list[UUID] | None | Unset = UNSET
     targeting: WorkOrderTargeting | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
@@ -60,6 +64,12 @@ class CreateWorkOrderRequest:
             max_retries = UNSET
         else:
             max_retries = self.max_retries
+
+        max_run_seconds: int | None | Unset
+        if isinstance(self.max_run_seconds, Unset):
+            max_run_seconds = UNSET
+        else:
+            max_run_seconds = self.max_run_seconds
 
         target_agent_ids: list[str] | None | Unset
         if isinstance(self.target_agent_ids, Unset):
@@ -91,6 +101,8 @@ class CreateWorkOrderRequest:
             field_dict["claim_timeout_seconds"] = claim_timeout_seconds
         if max_retries is not UNSET:
             field_dict["max_retries"] = max_retries
+        if max_run_seconds is not UNSET:
+            field_dict["max_run_seconds"] = max_run_seconds
         if target_agent_ids is not UNSET:
             field_dict["target_agent_ids"] = target_agent_ids
         if targeting is not UNSET:
@@ -134,6 +146,15 @@ class CreateWorkOrderRequest:
 
         max_retries = _parse_max_retries(d.pop("max_retries", UNSET))
 
+        def _parse_max_run_seconds(data: object) -> int | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(int | None | Unset, data)
+
+        max_run_seconds = _parse_max_run_seconds(d.pop("max_run_seconds", UNSET))
+
         def _parse_target_agent_ids(data: object) -> list[UUID] | None | Unset:
             if data is None:
                 return data
@@ -169,6 +190,7 @@ class CreateWorkOrderRequest:
             backoff_seconds=backoff_seconds,
             claim_timeout_seconds=claim_timeout_seconds,
             max_retries=max_retries,
+            max_run_seconds=max_run_seconds,
             target_agent_ids=target_agent_ids,
             targeting=targeting,
         )

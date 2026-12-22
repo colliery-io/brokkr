@@ -33,6 +33,7 @@ use brokkr_utils::config::Settings;
 use k8s_openapi::api::batch::v1::{Job, JobStatus};
 use kube::Client as K8sClient;
 use kube::api::{Api, DynamicObject};
+use std::future::Future;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, trace, warn};
 
@@ -228,6 +229,16 @@ pub async fn process_pending_work_orders(
 }
 
 /// Processes a single work order through its complete lifecycle.
+///
+/// After the claim, the agent asks the broker to renew it once
+/// (BROKKR-T-0424). The answer picks the mode:
+/// - renewed: the agent renews the claim while the work runs, so the claim
+///   timeout measures a silent agent and not the length of the run. The
+///   work order's `max_run_seconds`, when set, bounds the watch.
+/// - 404: the broker has no renew route (an older broker). The watch keeps
+///   the fixed budget below `claim_timeout_seconds` ([`job_watch_budget`]).
+/// - 409: the claim is lost already. Nothing is applied and nothing is
+///   reported.
 async fn process_single_work_order(
     config: &Settings,
     http_client: &BrokkrClient,
@@ -251,25 +262,65 @@ async fn process_single_work_order(
     let claimed = broker::claim_work_order(config, http_client, agent, work_order.id).await?;
     info!("Successfully claimed work order {}", claimed.id);
 
-    let watch_deadline = claim_requested_at + job_watch_budget(claimed.claim_timeout_seconds);
+    let renew = || broker::renew_claim(http_client, agent, claimed.id);
+    let renewal = probe_renewal(renew, RENEW_PROBE_ATTEMPTS, RENEW_PROBE_RETRY_DELAY).await;
+    let deadlines = WatchDeadlines::for_mode(
+        renewal,
+        claim_requested_at,
+        claimed.claim_timeout_seconds,
+        claimed.max_run_seconds,
+    );
 
-    // Execute based on work type
-    let result = match work_order.work_type.as_str() {
-        "build" => {
-            let build_deadline =
-                claim_requested_at + build::build_watch_budget(claimed.claim_timeout_seconds);
-            execute_build_work_order(
-                config,
-                http_client,
-                k8s_client,
-                agent,
-                &claimed,
-                build_deadline,
+    let execution = execute_work_order(config, http_client, k8s_client, agent, &claimed, deadlines);
+
+    let result = match renewal {
+        RenewalSupport::ClaimLost => {
+            warn!(
+                "Work order {} was claimed, but the claim was lost before the work started; \
+                 nothing was applied and no result is reported",
+                claimed.id
+            );
+            return Err(format!("claim on work order {} was lost", claimed.id).into());
+        }
+        RenewalSupport::Unsupported => {
+            info!(
+                "Broker cannot renew claims; watching work order {} within the fixed claim \
+                 timeout budget",
+                claimed.id
+            );
+            execution.await
+        }
+        RenewalSupport::Supported => {
+            match run_holding_claim(
+                execution,
+                renew,
+                renew_interval(claimed.claim_timeout_seconds),
+                job_watch_budget(claimed.claim_timeout_seconds),
             )
             .await
+            {
+                HeldRun::Finished(result) => result,
+                HeldRun::ClaimLost => {
+                    // The broker gave the work order to the queue again, or to
+                    // another agent. A result from here could end a run that
+                    // belongs to another agent: report nothing.
+                    error!(
+                        "Lost the claim on work order {} while it ran; stopped watching and \
+                         reporting nothing. The applied resources were NOT removed.",
+                        claimed.id
+                    );
+                    return Err(format!("claim on work order {} was lost", claimed.id).into());
+                }
+                HeldRun::Lapsed => Err(Box::new(WorkOrderOutcomeError::non_retryable(format!(
+                    "The agent could not renew its claim on work order {} for longer than the \
+                     safe part of claim_timeout_seconds ({}s), so it stopped watching before \
+                     the broker could give the work order to another agent. The work was NOT \
+                     cancelled and its final outcome is unknown to Brokkr.",
+                    claimed.id, claimed.claim_timeout_seconds
+                )))
+                    as Box<dyn std::error::Error + Send + Sync>),
+            }
         }
-        "custom" => execute_custom_work_order(k8s_client, agent, &claimed, watch_deadline).await,
-        unknown => Err(format!("Unknown work type: {}", unknown).into()),
     };
 
     // Report completion
@@ -315,6 +366,228 @@ async fn process_single_work_order(
     Ok(())
 }
 
+/// Runs the handler of the work type.
+async fn execute_work_order(
+    config: &Settings,
+    http_client: &BrokkrClient,
+    k8s_client: &K8sClient,
+    agent: &Agent,
+    work_order: &WorkOrder,
+    deadlines: WatchDeadlines,
+) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
+    match work_order.work_type.as_str() {
+        "build" => {
+            execute_build_work_order(
+                config,
+                http_client,
+                k8s_client,
+                agent,
+                work_order,
+                deadlines.build,
+            )
+            .await
+        }
+        "custom" => execute_custom_work_order(k8s_client, agent, work_order, deadlines.job).await,
+        unknown => Err(format!("Unknown work type: {}", unknown).into()),
+    }
+}
+
+// ==================== Claim renewal (BROKKR-T-0424) ====================
+
+/// How many times the first renewal is sent before the agent falls back to
+/// the fixed claim-timeout budget.
+const RENEW_PROBE_ATTEMPTS: u32 = 3;
+
+/// The wait between two tries of the first renewal.
+const RENEW_PROBE_RETRY_DELAY: Duration = Duration::from_secs(2);
+
+/// The smallest interval between two renewals.
+const MIN_RENEW_INTERVAL: Duration = Duration::from_secs(1);
+
+/// A watch bound far enough away to be no bound: ten years.
+const NO_WATCH_LIMIT: Duration = Duration::from_secs(10 * 365 * 24 * 3600);
+
+/// What the first renewal said about the broker and the claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RenewalSupport {
+    /// The broker renewed the claim: renew while the work runs.
+    Supported,
+    /// The broker has no renew route (404), or did not answer: keep the
+    /// fixed budget below `claim_timeout_seconds`.
+    Unsupported,
+    /// The agent does not hold the claim (409): do nothing.
+    ClaimLost,
+}
+
+/// Sends the first renewal, right after the claim and before the work
+/// starts, to learn whether the broker can renew claims.
+///
+/// A 404 here means an older broker: the agent just claimed the work order,
+/// so the row exists on a broker that has the route. A transient error is
+/// tried again `attempts` times in all; when each try fails, the agent keeps
+/// the fixed budget, which is today's safe behaviour.
+pub(crate) async fn probe_renewal<F, Fut>(
+    mut renew: F,
+    attempts: u32,
+    retry_delay: Duration,
+) -> RenewalSupport
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = broker::RenewReply>,
+{
+    for attempt in 1..=attempts.max(1) {
+        match renew().await {
+            broker::RenewReply::Renewed => return RenewalSupport::Supported,
+            broker::RenewReply::NotFound => return RenewalSupport::Unsupported,
+            broker::RenewReply::ClaimLost => return RenewalSupport::ClaimLost,
+            broker::RenewReply::Transient => {
+                if attempt < attempts {
+                    tokio::time::sleep(retry_delay).await;
+                }
+            }
+        }
+    }
+    warn!("The first claim renewal failed each time; using the fixed claim timeout budget");
+    RenewalSupport::Unsupported
+}
+
+/// How often the agent renews a claim: a third of the claim timeout, so two
+/// renewals can fail before the claim is at risk. At least
+/// [`MIN_RENEW_INTERVAL`].
+pub(crate) fn renew_interval(claim_timeout_seconds: i32) -> Duration {
+    let claim_timeout = u64::try_from(claim_timeout_seconds).unwrap_or(0);
+    Duration::from_secs(claim_timeout / 3).max(MIN_RENEW_INTERVAL)
+}
+
+/// When the agent stops watching a Job and a BuildRun.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WatchDeadlines {
+    /// The deadline of the Job watch of a custom work order.
+    pub job: Instant,
+    /// The deadline of the BuildRun watch of a build work order.
+    pub build: Instant,
+}
+
+impl WatchDeadlines {
+    /// The deadlines for a renewal mode.
+    ///
+    /// With renewal, the claim cannot lapse while the agent runs, so only
+    /// `max_run_seconds` bounds the watch (a build also keeps its own
+    /// ceiling). Without renewal, the watch must end before the claim lapses
+    /// ([`job_watch_budget`]), and `max_run_seconds` can only shorten it.
+    pub(crate) fn for_mode(
+        renewal: RenewalSupport,
+        claim_requested_at: Instant,
+        claim_timeout_seconds: i32,
+        max_run_seconds: Option<i32>,
+    ) -> Self {
+        let max_run = max_run_seconds
+            .and_then(|s| u64::try_from(s).ok())
+            .map(Duration::from_secs);
+        let build_ceiling = Duration::from_secs(build::BUILD_TIMEOUT_SECS);
+        let (job, build) = match renewal {
+            RenewalSupport::Supported => {
+                let job = max_run.unwrap_or(NO_WATCH_LIMIT);
+                (job, job.min(build_ceiling))
+            }
+            RenewalSupport::Unsupported | RenewalSupport::ClaimLost => {
+                let cap = |budget: Duration| max_run.map_or(budget, |m| budget.min(m));
+                (
+                    cap(job_watch_budget(claim_timeout_seconds)),
+                    cap(build::build_watch_budget(claim_timeout_seconds)),
+                )
+            }
+        };
+        let at = |budget: Duration| {
+            claim_requested_at
+                .checked_add(budget)
+                .unwrap_or_else(|| claim_requested_at + Duration::from_secs(365 * 24 * 3600))
+        };
+        Self {
+            job: at(job),
+            build: at(build),
+        }
+    }
+}
+
+/// Why [`keep_claim`] stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClaimEnd {
+    /// The broker said that the agent does not hold the claim (409 or 404).
+    Lost,
+    /// No renewal succeeded for the lapse budget: the claim is at risk.
+    Lapsed,
+}
+
+/// Renews a claim every `interval` until the claim is lost, or until no
+/// renewal succeeded for `lapse_budget`. It never returns while renewals
+/// succeed.
+///
+/// The time of a success is the time the request was sent, so the lapse
+/// check is conservative with respect to the broker's clock.
+pub(crate) async fn keep_claim<F, Fut>(
+    mut renew: F,
+    interval: Duration,
+    lapse_budget: Duration,
+) -> ClaimEnd
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = broker::RenewReply>,
+{
+    let mut last_success = tokio::time::Instant::now();
+    loop {
+        // Never sleep past the point where the claim is at risk.
+        let lapse_at = last_success + lapse_budget;
+        let wait = interval.min(lapse_at.saturating_duration_since(tokio::time::Instant::now()));
+        tokio::time::sleep(wait).await;
+
+        let sent = tokio::time::Instant::now();
+        match renew().await {
+            broker::RenewReply::Renewed => last_success = sent,
+            broker::RenewReply::ClaimLost | broker::RenewReply::NotFound => return ClaimEnd::Lost,
+            broker::RenewReply::Transient => {
+                if tokio::time::Instant::now() >= last_success + lapse_budget {
+                    return ClaimEnd::Lapsed;
+                }
+            }
+        }
+    }
+}
+
+/// How a run under [`run_holding_claim`] ended.
+#[derive(Debug)]
+pub(crate) enum HeldRun<T> {
+    /// The work ended while the agent held the claim.
+    Finished(T),
+    /// The claim was lost; the work was stopped and must not be reported.
+    ClaimLost,
+    /// Renewals failed for too long; the work was stopped.
+    Lapsed,
+}
+
+/// Runs `work` and renews the claim next to it. When the claim is lost or
+/// at risk, the work future is dropped: the watch stops at once.
+pub(crate) async fn run_holding_claim<T, W, F, Fut>(
+    work: W,
+    renew: F,
+    interval: Duration,
+    lapse_budget: Duration,
+) -> HeldRun<T>
+where
+    W: Future<Output = T>,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = broker::RenewReply>,
+{
+    tokio::select! {
+        biased;
+        out = work => HeldRun::Finished(out),
+        end = keep_claim(renew, interval, lapse_budget) => match end {
+            ClaimEnd::Lost => HeldRun::ClaimLost,
+            ClaimEnd::Lapsed => HeldRun::Lapsed,
+        },
+    }
+}
+
 /// Executes a build work order using Shipwright.
 async fn execute_build_work_order(
     _config: &Settings,
@@ -358,6 +631,11 @@ async fn execute_build_work_order(
 
 /// How long the agent may watch an applied `batch/v1` Job before it must stop
 /// and report, derived from the work order's own `claim_timeout_seconds`.
+///
+/// This budget applies when the broker cannot renew claims (a broker older
+/// than BROKKR-T-0424). With renewal, the claim timeout is how long the agent
+/// may be silent: this budget is then the longest time renewals may fail
+/// before the agent stops ([`keep_claim`]).
 ///
 /// The broker's maintenance task reclaims `CLAIMED` work orders once
 /// `claimed_at + claim_timeout_seconds` has passed, returning them to
@@ -511,10 +789,11 @@ pub async fn watch_job_completion(
             };
             return Err(WorkOrderOutcomeError::non_retryable(format!(
                 "Job {namespace}/{name} did not finish within the watch window and was still \
-                 running when the agent stopped watching. The window is bounded below the work \
-                 order's claim_timeout_seconds so the order cannot be reclaimed and re-run while \
-                 this Job is still going. The Job was NOT cancelled and its final outcome is \
-                 unknown to Brokkr — this is not a report that the Job failed.{suffix}"
+                 running when the agent stopped watching. The window is the work order's \
+                 max_run_seconds or, when the broker cannot renew claims, a bound below \
+                 claim_timeout_seconds so the order cannot be reclaimed and re-run while this \
+                 Job is still going. The Job was NOT cancelled and its final outcome is unknown \
+                 to Brokkr — this is not a report that the Job failed.{suffix}"
             )));
         }
 
@@ -735,6 +1014,200 @@ mod tests {
         assert_eq!(job_watch_budget(30), Duration::ZERO);
         assert_eq!(job_watch_budget(0), Duration::ZERO);
         assert_eq!(job_watch_budget(-1), Duration::ZERO);
+    }
+
+    // ==================== Claim renewal (BROKKR-T-0424) ====================
+
+    use super::broker::RenewReply;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::rc::Rc;
+
+    /// A renew function that answers from a script and counts its calls.
+    /// After the script, it answers `then`.
+    fn scripted(
+        script: Vec<RenewReply>,
+        then: RenewReply,
+    ) -> (
+        impl FnMut() -> std::future::Ready<RenewReply>,
+        Rc<RefCell<u32>>,
+    ) {
+        let calls = Rc::new(RefCell::new(0));
+        let queue = RefCell::new(VecDeque::from(script));
+        let counter = calls.clone();
+        let renew = move || {
+            *counter.borrow_mut() += 1;
+            std::future::ready(queue.borrow_mut().pop_front().unwrap_or(then))
+        };
+        (renew, calls)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn probe_renewed_means_supported() {
+        let (renew, calls) = scripted(vec![], RenewReply::Renewed);
+        assert_eq!(
+            probe_renewal(renew, 3, Duration::from_secs(2)).await,
+            RenewalSupport::Supported
+        );
+        assert_eq!(*calls.borrow(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn probe_404_means_an_older_broker() {
+        // A broker without the renew route answers 404: keep the fixed budget.
+        let (renew, calls) = scripted(vec![], RenewReply::NotFound);
+        assert_eq!(
+            probe_renewal(renew, 3, Duration::from_secs(2)).await,
+            RenewalSupport::Unsupported
+        );
+        assert_eq!(*calls.borrow(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn probe_409_means_the_claim_is_lost() {
+        let (renew, _) = scripted(vec![], RenewReply::ClaimLost);
+        assert_eq!(
+            probe_renewal(renew, 3, Duration::from_secs(2)).await,
+            RenewalSupport::ClaimLost
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn probe_retries_transient_errors_then_falls_back() {
+        let (renew, calls) = scripted(vec![RenewReply::Transient], RenewReply::Renewed);
+        assert_eq!(
+            probe_renewal(renew, 3, Duration::from_secs(2)).await,
+            RenewalSupport::Supported
+        );
+        assert_eq!(*calls.borrow(), 2);
+
+        let (renew, calls) = scripted(vec![], RenewReply::Transient);
+        assert_eq!(
+            probe_renewal(renew, 3, Duration::from_secs(2)).await,
+            RenewalSupport::Unsupported
+        );
+        assert_eq!(*calls.borrow(), 3);
+    }
+
+    #[test]
+    fn renew_interval_is_a_third_of_the_claim_timeout() {
+        assert_eq!(renew_interval(3600), Duration::from_secs(1200));
+        assert_eq!(renew_interval(60), Duration::from_secs(20));
+        assert_eq!(renew_interval(2), Duration::from_secs(1));
+        assert_eq!(renew_interval(0), Duration::from_secs(1));
+        assert_eq!(renew_interval(-5), Duration::from_secs(1));
+        // Two renewals can fail before the claim is at risk.
+        assert!(renew_interval(600) * 2 < job_watch_budget(600));
+    }
+
+    #[test]
+    fn deadlines_with_renewal_ignore_the_claim_timeout() {
+        let t0 = Instant::now();
+        // No max run: no bound that a soak test could reach.
+        let d = WatchDeadlines::for_mode(RenewalSupport::Supported, t0, 60, None);
+        assert!(d.job >= t0 + Duration::from_secs(365 * 24 * 3600));
+        assert_eq!(d.build, t0 + Duration::from_secs(build::BUILD_TIMEOUT_SECS));
+
+        // A max run longer than the claim timeout bounds the Job watch.
+        let d = WatchDeadlines::for_mode(RenewalSupport::Supported, t0, 60, Some(7200));
+        assert_eq!(d.job, t0 + Duration::from_secs(7200));
+        assert_eq!(d.build, t0 + Duration::from_secs(build::BUILD_TIMEOUT_SECS));
+
+        let d = WatchDeadlines::for_mode(RenewalSupport::Supported, t0, 60, Some(30));
+        assert_eq!(d.build, t0 + Duration::from_secs(30));
+    }
+
+    #[test]
+    fn deadlines_without_renewal_keep_the_fixed_budget() {
+        let t0 = Instant::now();
+        // An older broker: today's budget below the claim timeout.
+        let d = WatchDeadlines::for_mode(RenewalSupport::Unsupported, t0, 3600, None);
+        assert_eq!(d.job, t0 + job_watch_budget(3600));
+        assert_eq!(d.build, t0 + build::build_watch_budget(3600));
+
+        // A max run can only shorten it, never pass the claim timeout.
+        let d = WatchDeadlines::for_mode(RenewalSupport::Unsupported, t0, 3600, Some(100));
+        assert_eq!(d.job, t0 + Duration::from_secs(100));
+        let d = WatchDeadlines::for_mode(RenewalSupport::Unsupported, t0, 3600, Some(99_999));
+        assert_eq!(d.job, t0 + job_watch_budget(3600));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_longer_than_the_claim_timeout_finishes_while_renewing() {
+        // Claim timeout 60s; the work takes 10 minutes. Each renewal succeeds.
+        let (renew, calls) = scripted(vec![], RenewReply::Renewed);
+        let work = async {
+            tokio::time::sleep(Duration::from_secs(600)).await;
+            "done"
+        };
+        match run_holding_claim(work, renew, renew_interval(60), job_watch_budget(120)).await {
+            HeldRun::Finished(out) => assert_eq!(out, "done"),
+            other => panic!("expected Finished, got {other:?}"),
+        }
+        // A renewal every 20s for 600s.
+        assert_eq!(*calls.borrow(), 29);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lost_claim_stops_the_work_and_reports_nothing() {
+        // The broker reset the claim (409) during the run: the work future is
+        // dropped at once, before it can produce a result to report.
+        let (renew, _) = scripted(
+            vec![RenewReply::Renewed, RenewReply::ClaimLost],
+            RenewReply::Renewed,
+        );
+        let finished = Rc::new(RefCell::new(false));
+        let flag = finished.clone();
+        let work = async move {
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            *flag.borrow_mut() = true;
+        };
+        let started = tokio::time::Instant::now();
+        let end = run_holding_claim(
+            work,
+            renew,
+            Duration::from_secs(20),
+            Duration::from_secs(300),
+        )
+        .await;
+        assert!(matches!(end, HeldRun::ClaimLost), "got {end:?}");
+        assert!(!*finished.borrow());
+        assert_eq!(started.elapsed(), Duration::from_secs(40));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deleted_work_order_counts_as_a_lost_claim() {
+        let (renew, _) = scripted(vec![], RenewReply::NotFound);
+        let end = keep_claim(renew, Duration::from_secs(20), Duration::from_secs(300)).await;
+        assert_eq!(end, ClaimEnd::Lost);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn transient_failures_are_retried_until_the_claim_is_at_risk() {
+        // One failure, then success: the claim is kept.
+        let (renew, calls) = scripted(
+            vec![
+                RenewReply::Renewed,
+                RenewReply::Transient,
+                RenewReply::Renewed,
+            ],
+            RenewReply::ClaimLost,
+        );
+        assert_eq!(
+            keep_claim(renew, Duration::from_secs(20), Duration::from_secs(54)).await,
+            ClaimEnd::Lost
+        );
+        assert_eq!(*calls.borrow(), 4);
+
+        // The broker is gone: the agent stops at the lapse budget, before
+        // the broker could reset the claim.
+        let (renew, _) = scripted(vec![], RenewReply::Transient);
+        let started = tokio::time::Instant::now();
+        assert_eq!(
+            keep_claim(renew, Duration::from_secs(20), Duration::from_secs(54)).await,
+            ClaimEnd::Lapsed
+        );
+        assert_eq!(started.elapsed(), Duration::from_secs(54));
     }
 
     // ==================== Job terminal-state interpretation ====================

@@ -1393,6 +1393,188 @@ async fn a_generator_does_not_get_the_agent_routes() {
 }
 
 // =============================================================================
+// CLAIM RENEWAL (BROKKR-T-0424)
+// =============================================================================
+
+async fn renew_as(
+    fixture: &TestFixture,
+    pak: &str,
+    work_order_id: Uuid,
+    agent_id: Uuid,
+) -> (StatusCode, Value) {
+    let app = fixture.create_test_router().with_state(fixture.dal.clone());
+    let (status, body) = make_request(
+        app,
+        "POST",
+        &format!("/api/v1/work-orders/{work_order_id}/renew"),
+        Some(pak),
+        Some(serde_json::json!({ "agent_id": agent_id }).to_string()),
+    )
+    .await;
+    let json = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    (status, json)
+}
+
+/// Makes the claim of a work order stale and runs the stale-claim task.
+fn lapse_claim(fixture: &TestFixture, work_order_id: Uuid) {
+    use diesel::prelude::*;
+    let conn = &mut fixture.dal.conn().expect("get db connection");
+    diesel::sql_query(
+        "UPDATE work_orders
+         SET claimed_at = NOW() - INTERVAL '2 hours', renewed_at = NULL
+         WHERE id = $1",
+    )
+    .bind::<diesel::sql_types::Uuid, _>(work_order_id)
+    .execute(conn)
+    .expect("age the claim");
+    fixture
+        .dal
+        .work_orders()
+        .process_stale_claims()
+        .expect("process stale claims");
+}
+
+#[tokio::test]
+async fn the_agent_that_holds_the_claim_renews_it() {
+    let fixture = TestFixture::new();
+    let (agent, agent_pak) =
+        fixture.create_test_agent_with_pak("Agent".to_string(), "Cluster".to_string());
+    let work_order = fixture.create_test_work_order("custom", "yaml");
+    fixture.create_test_work_order_target(work_order.id, agent.id);
+    fixture
+        .dal
+        .work_orders()
+        .claim(work_order.id, agent.id)
+        .expect("claim");
+
+    let (status, json) = renew_as(&fixture, &agent_pak, work_order.id, agent.id).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let renewed: WorkOrder = serde_json::from_value(json).unwrap();
+    assert_eq!(renewed.status, "CLAIMED");
+    assert_eq!(renewed.claimed_by, Some(agent.id));
+    assert!(renewed.renewed_at.is_some());
+}
+
+#[tokio::test]
+async fn a_renewal_after_the_claim_lapsed_is_refused_and_so_is_the_result() {
+    // No double run: an agent that lost its claim gets 409 on renew and 403
+    // on complete, so it cannot report a result for a claim it lost.
+    let fixture = TestFixture::new();
+    let (agent1, pak1) =
+        fixture.create_test_agent_with_pak("Agent 1".to_string(), "Cluster".to_string());
+    let (agent2, pak2) =
+        fixture.create_test_agent_with_pak("Agent 2".to_string(), "Cluster".to_string());
+    let work_order = fixture.create_test_work_order("custom", "yaml");
+    fixture.create_test_work_order_target(work_order.id, agent1.id);
+    fixture.create_test_work_order_target(work_order.id, agent2.id);
+    fixture
+        .dal
+        .work_orders()
+        .claim(work_order.id, agent1.id)
+        .expect("claim");
+
+    // Another agent cannot renew it.
+    let (status, json) = renew_as(&fixture, &pak2, work_order.id, agent2.id).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["code"], "work_order_claim_lost");
+
+    // The claim lapses: the work order is PENDING again.
+    lapse_claim(&fixture, work_order.id);
+    let (status, json) = renew_as(&fixture, &pak1, work_order.id, agent1.id).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(json["code"], "work_order_claim_lost");
+
+    // Agent 2 claims it. Agent 1 can neither renew nor complete it.
+    fixture
+        .dal
+        .work_orders()
+        .claim(work_order.id, agent2.id)
+        .expect("agent 2 claims");
+    let (status, _) = renew_as(&fixture, &pak1, work_order.id, agent1.id).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let app = fixture.create_test_router().with_state(fixture.dal.clone());
+    let (status, _) = make_request(
+        app,
+        "POST",
+        &format!("/api/v1/work-orders/{}/complete", work_order.id),
+        Some(&pak1),
+        Some(serde_json::json!({ "success": true, "message": "done" }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_renewal_of_a_work_order_that_ended_is_not_found() {
+    let fixture = TestFixture::new();
+    let (agent, agent_pak) =
+        fixture.create_test_agent_with_pak("Agent".to_string(), "Cluster".to_string());
+    let (status, json) = renew_as(&fixture, &agent_pak, Uuid::new_v4(), agent.id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(json["code"], "work_order_not_found");
+}
+
+#[tokio::test]
+async fn an_agent_cannot_renew_for_another_agent() {
+    let fixture = TestFixture::new();
+    let agent1 = fixture.create_test_agent("Agent 1".to_string(), "Cluster".to_string());
+    let (_, pak2) =
+        fixture.create_test_agent_with_pak("Agent 2".to_string(), "Cluster".to_string());
+    let work_order = fixture.create_test_work_order("custom", "yaml");
+    fixture.create_test_work_order_target(work_order.id, agent1.id);
+    fixture
+        .dal
+        .work_orders()
+        .claim(work_order.id, agent1.id)
+        .expect("claim");
+
+    let (status, _) = renew_as(&fixture, &pak2, work_order.id, agent1.id).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn create_takes_a_max_run_time_and_refuses_a_bad_one() {
+    let fixture = TestFixture::new();
+    let agent = fixture.create_test_agent("Agent".to_string(), "Cluster".to_string());
+
+    let create = |max_run: Value| {
+        let app = fixture.create_test_router().with_state(fixture.dal.clone());
+        let body = serde_json::json!({
+            "work_type": "custom",
+            "yaml_content": "apiVersion: v1\nkind: ConfigMap",
+            "claim_timeout_seconds": 300,
+            "max_run_seconds": max_run,
+            "targeting": { "agent_ids": [agent.id] }
+        });
+        let pak = fixture.admin_pak.clone();
+        async move {
+            make_request(
+                app,
+                "POST",
+                "/api/v1/work-orders",
+                Some(&pak),
+                Some(body.to_string()),
+            )
+            .await
+        }
+    };
+
+    let (status, body) = create(serde_json::json!(7200)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: WorkOrder = serde_json::from_slice(&body).unwrap();
+    assert_eq!(created.max_run_seconds, Some(7200));
+    assert_eq!(created.claim_timeout_seconds, 300);
+
+    let (status, body) = create(Value::Null).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created: WorkOrder = serde_json::from_slice(&body).unwrap();
+    assert_eq!(created.max_run_seconds, None);
+
+    let (status, _) = create(serde_json::json!(0)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+// =============================================================================
 // THE LABEL FILTER OF THE LIST (BROKKR-T-0426)
 // =============================================================================
 
