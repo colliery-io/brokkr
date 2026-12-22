@@ -6,19 +6,24 @@
 
 //! Work order commands (BROKKR-T-0407, BROKKR-A-0013).
 //!
-//! `brokkr work-order create|list|history|status|delete|logs|events`. A work order
+//! `brokkr work-order create|list|history|status|wait|delete|logs|events`. A work order
 //! runs once: an agent applies its YAML and watches it to its end. An admin
 //! or a generator creates one, and the PAK that creates it owns it. A work
 //! order has no name, so each command takes its id. Each command is a thin
 //! shell over one [`BrokkrClient`] method; the texts are pure functions.
+//! `wait` and `create --wait` poll the status until the work order ends
+//! (BROKKR-T-0423); the poll loop is [`wait_loop`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use brokkr_client::types::{WorkOrder, WorkOrderLog};
 use brokkr_client::{BrokkrClient, BrokkrError, NewWorkOrderSpec, WorkOrderLogFilter};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use clap::{ArgGroup, Args, Subcommand, ValueEnum};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::fleet::{OutputFormat, parse_label, print_json, print_table};
@@ -62,6 +67,19 @@ pub enum WorkOrderCommand {
     /// COMPLETED or FAILED: it ended, and the command shows the message.
     /// Requires the PAK of the owner or an admin PAK.
     Status(WorkOrderRef),
+
+    /// Wait until a work order ends, and exit with its result.
+    ///
+    /// The command asks the broker for the status of the work order at each
+    /// interval. It prints one line when the status changes. When the work
+    /// order goes back to the queue (PENDING) or waits for a new try
+    /// (RETRY_PENDING), the wait continues. When the broker does not answer
+    /// for a short time, the wait continues. At the end, the command shows
+    /// the result and the message. Exit status: 0 when the work order is
+    /// COMPLETED. 1 when it is FAILED, or on an error. 124 when the time
+    /// limit of --timeout ends first: the work order continues to run.
+    /// Requires the PAK of the owner or an admin PAK.
+    Wait(WaitArgs),
 
     /// Delete a work order that has not ended.
     ///
@@ -130,6 +148,55 @@ pub struct CreateArgs {
     /// that: 4 times, then 8 times. The broker's default is 60.
     #[arg(long = "backoff", value_name = "SECONDS")]
     backoff: Option<i32>,
+
+    /// After the creation, wait until the work order ends, as brokkr
+    /// work-order wait does. The exit status is the result: 0 for
+    /// COMPLETED, 1 for FAILED, 124 when the time limit ends first.
+    #[arg(long)]
+    wait: bool,
+
+    /// With --wait: the longest time to wait, in seconds. When this time
+    /// ends first, the command exits with 124 and the work order continues.
+    /// With no value, the wait has no time limit.
+    #[arg(long, value_name = "SECONDS", requires = "wait")]
+    timeout: Option<u64>,
+
+    /// With --wait: the time between two requests for the status, in
+    /// seconds.
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = DEFAULT_WAIT_INTERVAL,
+        value_parser = clap::value_parser!(u64).range(1..),
+        requires = "wait"
+    )]
+    interval: u64,
+}
+
+/// The default time between two status requests of a wait, in seconds.
+/// The same default as `stack status --wait` and `stack delete --wait`.
+const DEFAULT_WAIT_INTERVAL: u64 = 5;
+
+#[derive(Debug, Args)]
+pub struct WaitArgs {
+    /// The id of the work order.
+    #[arg(value_name = "ID")]
+    id: Uuid,
+
+    /// The longest time to wait, in seconds. When this time ends first, the
+    /// command exits with 124 and the work order continues. With no value,
+    /// the wait has no time limit.
+    #[arg(long, value_name = "SECONDS")]
+    timeout: Option<u64>,
+
+    /// The time between two requests for the status, in seconds.
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = DEFAULT_WAIT_INTERVAL,
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    interval: u64,
 }
 
 #[derive(Debug, Args)]
@@ -304,6 +371,10 @@ pub async fn work_order(client: &BrokkrClient, command: WorkOrderCommand) -> Res
             );
             Ok(())
         }
+        WorkOrderCommand::Wait(args) => {
+            let timing = WaitTiming::new(args.timeout, args.interval);
+            wait(client, args.id, timing).await
+        }
         WorkOrderCommand::Delete(args) => {
             let found = client
                 .get_work_order(args.id)
@@ -439,7 +510,300 @@ async fn create(client: &BrokkrClient, args: CreateArgs) -> Result<(), String> {
         "{}",
         create_report(&created, &agents, &args.labels, &args.annotations)
     );
+    if args.wait {
+        let timing = WaitTiming::new(args.timeout, args.interval);
+        return wait(client, created.id, timing).await;
+    }
     Ok(())
+}
+
+/// The exit status of a wait whose time limit ended before the work order
+/// ended. It is the status of timeout(1). The work order continues.
+pub const EXIT_TIMED_OUT: i32 = 124;
+
+/// The longest pause between two requests while the broker does not answer.
+const MAX_RETRY_PAUSE: Duration = Duration::from_secs(60);
+
+/// The time limit and the interval of a wait.
+#[derive(Debug, Clone, Copy)]
+pub struct WaitTiming {
+    /// No value: the wait has no time limit.
+    pub timeout: Option<Duration>,
+    pub interval: Duration,
+}
+
+impl WaitTiming {
+    fn new(timeout_secs: Option<u64>, interval_secs: u64) -> Self {
+        Self {
+            timeout: timeout_secs.map(Duration::from_secs),
+            interval: Duration::from_secs(interval_secs),
+        }
+    }
+}
+
+/// How a wait ended.
+#[derive(Debug)]
+pub enum WaitEnd {
+    /// The work order ended. `entry` is its log entry, with the result.
+    Ended {
+        work_order: Box<WorkOrder>,
+        entry: Box<WorkOrderLog>,
+    },
+    /// The time limit ended first. `last` is the last status read, if any.
+    TimedOut { last: Option<Box<WorkOrder>> },
+}
+
+/// What the wait reads from the broker. The CLI reads the broker; the
+/// tests give a script.
+trait WaitSource {
+    async fn work_order(&mut self, id: Uuid) -> Result<WorkOrder, BrokkrError>;
+    async fn result(&mut self, id: Uuid) -> Result<WorkOrderLog, BrokkrError>;
+    /// The names of the agents, by id. Empty when the lookup fails.
+    async fn agents(&mut self) -> HashMap<Uuid, String>;
+}
+
+struct ClientSource<'a>(&'a BrokkrClient);
+
+impl WaitSource for ClientSource<'_> {
+    async fn work_order(&mut self, id: Uuid) -> Result<WorkOrder, BrokkrError> {
+        self.0.get_work_order(id).await
+    }
+    async fn result(&mut self, id: Uuid) -> Result<WorkOrderLog, BrokkrError> {
+        self.0.get_work_order_log(id).await
+    }
+    async fn agents(&mut self) -> HashMap<Uuid, String> {
+        agent_names(self.0).await
+    }
+}
+
+/// `brokkr work-order wait`, and the wait of `create --wait`. Returns
+/// `Ok` for COMPLETED and `Err` for FAILED or an error. A time limit that
+/// ends first exits the process with [`EXIT_TIMED_OUT`].
+async fn wait(client: &BrokkrClient, id: Uuid, timing: WaitTiming) -> Result<(), String> {
+    println!(
+        "waiting for work order {id}. The command asks the broker for its status each {} \
+         seconds.",
+        timing.interval.as_secs()
+    );
+    let mut out = std::io::stdout();
+    match wait_loop(&mut ClientSource(client), id, timing, &mut out).await? {
+        WaitEnd::Ended { work_order, entry } => {
+            let generators = generator_names(client).await;
+            let agents = agent_names(client).await;
+            print!(
+                "{}",
+                status_report(&work_order, Some(&entry), &generators, &agents)
+            );
+            if entry.success {
+                Ok(())
+            } else {
+                Err(failed_text(id, &entry))
+            }
+        }
+        WaitEnd::TimedOut { last } => {
+            let _ = out.flush();
+            eprintln!(
+                "error: {}",
+                timed_out_text(id, timing.timeout.unwrap_or_default(), last.as_deref())
+            );
+            std::process::exit(EXIT_TIMED_OUT);
+        }
+    }
+}
+
+/// The poll loop of a wait. It reads the status at each interval and
+/// writes one line to `out` when the status, the agent or the try changes.
+/// PENDING, CLAIMED and RETRY_PENDING do not end the wait: a work order can
+/// go back to the queue and be claimed again. An error that can be tried
+/// again (no connection, 408, 429, 502, 503, 504) does not end the wait:
+/// the loop waits longer each time, up to [`MAX_RETRY_PAUSE`]. Another
+/// error ends the wait with `Err`. The time limit is checked after each
+/// request, so the last request can end some seconds after the limit.
+async fn wait_loop<S: WaitSource>(
+    source: &mut S,
+    id: Uuid,
+    timing: WaitTiming,
+    out: &mut impl Write,
+) -> Result<WaitEnd, String> {
+    let deadline = timing.timeout.map(|t| Instant::now() + t);
+    let mut agents = source.agents().await;
+    let mut looked_up: HashSet<Uuid> = HashSet::new();
+    let mut shown: Option<StateKey> = None;
+    let mut last: Option<Box<WorkOrder>> = None;
+    let mut failures: u32 = 0;
+
+    loop {
+        let mut pause = timing.interval;
+        match poll_once(source, id).await {
+            Ok((work_order, entry)) => {
+                if failures > 0 {
+                    let _ = writeln!(out, "{} the broker answers again", stamp(Utc::now()));
+                    failures = 0;
+                }
+                // An agent that the names do not have yet: look up again,
+                // one time for each agent.
+                if let Some(agent) = work_order.claimed_by
+                    && !agents.contains_key(&agent)
+                    && looked_up.insert(agent)
+                {
+                    agents = source.agents().await;
+                }
+                let key = state_key(&work_order);
+                if shown.as_ref() != Some(&key) {
+                    let _ = writeln!(out, "{}", change_line(&work_order, &agents, Utc::now()));
+                    shown = Some(key);
+                }
+                if let Some(entry) = entry {
+                    return Ok(WaitEnd::Ended {
+                        work_order: Box::new(work_order),
+                        entry: Box::new(entry),
+                    });
+                }
+                last = Some(Box::new(work_order));
+            }
+            Err(e) if e.is_retryable() => {
+                failures += 1;
+                if failures == 1 {
+                    let _ = writeln!(
+                        out,
+                        "{} cannot reach the broker ({e}). The wait continues.",
+                        stamp(Utc::now())
+                    );
+                }
+                pause = retry_pause(timing.interval, failures);
+            }
+            Err(e) if e.code() == Some("work_order_not_found") && last.is_some() => {
+                return Err(gone_text(id));
+            }
+            Err(e) => return Err(explain(&e, Some(id))),
+        }
+
+        let now = Instant::now();
+        match deadline {
+            Some(deadline) if now >= deadline => return Ok(WaitEnd::TimedOut { last }),
+            Some(deadline) => tokio::time::sleep(pause.min(deadline - now)).await,
+            None => tokio::time::sleep(pause).await,
+        }
+    }
+}
+
+/// One request for the status, and for the log entry when the work order
+/// has ended. The broker answers an ended work order from the log.
+async fn poll_once<S: WaitSource>(
+    source: &mut S,
+    id: Uuid,
+) -> Result<(WorkOrder, Option<WorkOrderLog>), BrokkrError> {
+    let work_order = source.work_order(id).await?;
+    if ENDED.contains(&work_order.status.as_str()) {
+        let entry = source.result(id).await?;
+        return Ok((work_order, Some(entry)));
+    }
+    Ok((work_order, None))
+}
+
+/// What a line of the wait shows: the status, the agent, the time of the
+/// claim and the try. A new claim by the same agent is a new line.
+type StateKey = (String, Option<Uuid>, Option<DateTime<Utc>>, i32);
+
+fn state_key(work_order: &WorkOrder) -> StateKey {
+    (
+        work_order.status.clone(),
+        work_order.claimed_by,
+        work_order.claimed_at,
+        work_order.retry_count,
+    )
+}
+
+/// The pause before the next request after `failures` failed requests in
+/// a row: the interval, then 2, 4, 8 times the interval, at most
+/// [`MAX_RETRY_PAUSE`] (or the interval, when it is longer).
+pub fn retry_pause(interval: Duration, failures: u32) -> Duration {
+    let cap = MAX_RETRY_PAUSE.max(interval);
+    let factor = 2u32.saturating_pow(failures.saturating_sub(1).min(16));
+    interval.saturating_mul(factor).min(cap)
+}
+
+fn stamp(now: DateTime<Utc>) -> String {
+    now.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// `agent "prod-1"`, or `agent <id>` when the PAK cannot read the name.
+fn agent_label(id: Option<Uuid>, agents: &HashMap<Uuid, String>) -> String {
+    match id {
+        None => "an agent".to_string(),
+        Some(id) => match agents.get(&id) {
+            Some(name) => format!("agent \"{name}\""),
+            None => format!("agent {id}"),
+        },
+    }
+}
+
+/// The line that the wait prints when the status changes.
+pub fn change_line(
+    work_order: &WorkOrder,
+    agents: &HashMap<Uuid, String>,
+    now: DateTime<Utc>,
+) -> String {
+    let what = match work_order.status.as_str() {
+        "PENDING" => "PENDING: no agent has claimed the work order".to_string(),
+        "CLAIMED" => format!(
+            "CLAIMED: {} runs the work order",
+            agent_label(work_order.claimed_by, agents)
+        ),
+        "RETRY_PENDING" => {
+            let mut text = format!(
+                "RETRY_PENDING: try {} of {} failed",
+                work_order.retry_count,
+                work_order.max_retries + 1
+            );
+            if let Some(error) = work_order.last_error.as_deref() {
+                text.push_str(&format!(": {}", one_line(Some(error))));
+            }
+            if let Some(at) = work_order.next_retry_after {
+                text.push_str(&format!(
+                    ". The broker gives it to the queue again after {}",
+                    stamp(at)
+                ));
+            }
+            text
+        }
+        "COMPLETED" => "COMPLETED: the work order ended with success".to_string(),
+        "FAILED" => "FAILED: the work order ended with a failure".to_string(),
+        other => other.to_string(),
+    };
+    format!("{} {what}", stamp(now))
+}
+
+/// The error of a wait for a work order that ended with a failure.
+pub fn failed_text(id: Uuid, entry: &WorkOrderLog) -> String {
+    match entry.result_message.as_deref().map(str::trim) {
+        Some(message) if !message.is_empty() => {
+            format!("work order {id} ended with a failure: {message}")
+        }
+        _ => format!("work order {id} ended with a failure. The broker gives no message."),
+    }
+}
+
+/// The error of a wait whose time limit ended first.
+pub fn timed_out_text(id: Uuid, timeout: Duration, last: Option<&WorkOrder>) -> String {
+    let status = match last {
+        Some(work_order) => format!("Its last status is {}.", work_order.status),
+        None => "The broker gave no status.".to_string(),
+    };
+    format!(
+        "the time limit of {} seconds ended, and work order {id} has not ended. {status} The \
+         work order continues. To wait again, run: brokkr work-order wait {id}",
+        timeout.as_secs()
+    )
+}
+
+/// The error of a wait for a work order that someone deleted before it
+/// ended.
+pub fn gone_text(id: Uuid) -> String {
+    format!(
+        "work order {id} is not there now, and it did not end: someone deleted it. A deleted \
+         work order has no result."
+    )
 }
 
 /// The names of the generators this PAK can read, by id. An admin PAK reads
@@ -1116,5 +1480,334 @@ mod tests {
         assert!(bad.contains("status: FAILED at "), "{bad}");
         assert!(bad.contains("result: failure\n"), "{bad}");
         assert!(bad.contains("message: none\n"), "{bad}");
+    }
+
+    // --- wait (BROKKR-T-0423) ---
+
+    type Step = Box<dyn FnMut(usize) -> Result<WorkOrder, BrokkrError>>;
+
+    /// A broker from a script: `step(n)` answers the n-th status request.
+    /// The log entry has the result `success`.
+    struct Script {
+        step: Step,
+        polls: usize,
+        success: bool,
+        message: Option<String>,
+        agent_lookups: usize,
+    }
+
+    impl Script {
+        fn new(
+            success: bool,
+            step: impl FnMut(usize) -> Result<WorkOrder, BrokkrError> + 'static,
+        ) -> Self {
+            Self {
+                step: Box::new(step),
+                polls: 0,
+                success,
+                message: Some("Job default/load ran".to_string()),
+                agent_lookups: 0,
+            }
+        }
+    }
+
+    impl WaitSource for Script {
+        async fn work_order(&mut self, _id: Uuid) -> Result<WorkOrder, BrokkrError> {
+            let n = self.polls;
+            self.polls += 1;
+            (self.step)(n)
+        }
+        async fn result(&mut self, id: Uuid) -> Result<WorkOrderLog, BrokkrError> {
+            Ok(WorkOrderLog {
+                id,
+                work_type: "custom".to_string(),
+                created_at: at(0),
+                claimed_at: Some(at(10)),
+                completed_at: at(60),
+                claimed_by: Some(Uuid::from_u128(2)),
+                success: self.success,
+                retries_attempted: 0,
+                result_message: self.message.clone(),
+                yaml_content: "kind: Job\n".to_string(),
+                owner_generator_id: None,
+            })
+        }
+        async fn agents(&mut self) -> HashMap<Uuid, String> {
+            self.agent_lookups += 1;
+            HashMap::from([(Uuid::from_u128(2), "prod-1".to_string())])
+        }
+    }
+
+    fn with_status(status: &str) -> WorkOrder {
+        let mut w = pending(None);
+        w.status = status.to_string();
+        w
+    }
+
+    fn claimed_by(agent: u128, since: i64) -> WorkOrder {
+        let mut w = with_status("CLAIMED");
+        w.claimed_by = Some(Uuid::from_u128(agent));
+        w.claimed_at = Some(at(since));
+        w
+    }
+
+    fn timing(timeout: Option<u64>, interval: u64) -> WaitTiming {
+        WaitTiming::new(timeout, interval)
+    }
+
+    /// The text of each line, with the time stamp removed.
+    fn lines(out: &[u8]) -> Vec<String> {
+        String::from_utf8_lossy(out)
+            .lines()
+            .map(|l| {
+                l.split_once(' ')
+                    .map(|(_, rest)| rest)
+                    .unwrap_or(l)
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_prints_one_line_for_each_change_and_ends_at_completed() {
+        let mut script = Script::new(true, |n| {
+            Ok(match n {
+                0 | 1 => pending(None),
+                2..=5 => claimed_by(2, 10),
+                _ => with_status("COMPLETED"),
+            })
+        });
+        let mut out = Vec::new();
+        let start = Instant::now();
+        let end = wait_loop(&mut script, Uuid::from_u128(1), timing(None, 5), &mut out)
+            .await
+            .unwrap();
+        assert!(
+            matches!(end, WaitEnd::Ended { ref entry, .. } if entry.success),
+            "{end:?}"
+        );
+        assert_eq!(
+            lines(&out),
+            vec![
+                "PENDING: no agent has claimed the work order",
+                "CLAIMED: agent \"prod-1\" runs the work order",
+                "COMPLETED: the work order ended with success",
+            ]
+        );
+        // Seven requests, six pauses of the interval.
+        assert_eq!(script.polls, 7);
+        assert_eq!(start.elapsed(), Duration::from_secs(30));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_requeue_and_a_retry_do_not_end_the_wait() {
+        let mut retry = with_status("RETRY_PENDING");
+        retry.retry_count = 1;
+        retry.last_error = Some("image pull failed".to_string());
+        retry.next_retry_after = Some(at(300));
+        let steps = [
+            claimed_by(2, 10),
+            // The claim ran out: back in the queue.
+            pending(None),
+            // Another agent claims it.
+            claimed_by(3, 100),
+            retry,
+            // The same agent claims it again: a new claim, a new line.
+            claimed_by(3, 400),
+            with_status("FAILED"),
+        ];
+        let mut script = Script::new(false, move |n| Ok(steps[n].clone()));
+        let mut out = Vec::new();
+        let end = wait_loop(&mut script, Uuid::from_u128(1), timing(None, 5), &mut out)
+            .await
+            .unwrap();
+        assert!(
+            matches!(end, WaitEnd::Ended { ref entry, .. } if !entry.success),
+            "{end:?}"
+        );
+        let third = Uuid::from_u128(3);
+        assert_eq!(
+            lines(&out),
+            vec![
+                "CLAIMED: agent \"prod-1\" runs the work order".to_string(),
+                "PENDING: no agent has claimed the work order".to_string(),
+                format!("CLAIMED: agent {third} runs the work order"),
+                format!(
+                    "RETRY_PENDING: try 1 of 4 failed: image pull failed. The broker gives it \
+                     to the queue again after {}",
+                    stamp(at(300))
+                ),
+                format!("CLAIMED: agent {third} runs the work order"),
+                "FAILED: the work order ended with a failure".to_string(),
+            ]
+        );
+        // One lookup at the start, one more for the unknown agent, and no
+        // more for the same agent.
+        assert_eq!(script.agent_lookups, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_continues_while_the_broker_does_not_answer() {
+        let mut script = Script::new(true, |n| match n {
+            0 => Ok(claimed_by(2, 10)),
+            1..=4 => Err(api_error(503, "unavailable", "broker restarts")),
+            5 => Ok(claimed_by(2, 10)),
+            _ => Ok(with_status("COMPLETED")),
+        });
+        let mut out = Vec::new();
+        let start = Instant::now();
+        let end = wait_loop(&mut script, Uuid::from_u128(1), timing(None, 5), &mut out)
+            .await
+            .unwrap();
+        assert!(matches!(end, WaitEnd::Ended { .. }), "{end:?}");
+        assert_eq!(
+            lines(&out),
+            vec![
+                "CLAIMED: agent \"prod-1\" runs the work order",
+                "cannot reach the broker (503 unavailable: broker restarts). The wait continues.",
+                "the broker answers again",
+                "COMPLETED: the work order ended with success",
+            ]
+        );
+        // Pauses: 5, then 5, 10, 20, 40 after the failures, then 5.
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_secs(5 + 5 + 10 + 20 + 40 + 5)
+        );
+    }
+
+    #[test]
+    fn the_pause_after_failures_doubles_up_to_a_limit() {
+        let five = Duration::from_secs(5);
+        let pauses: Vec<u64> = (1..=8).map(|n| retry_pause(five, n).as_secs()).collect();
+        assert_eq!(pauses, vec![5, 10, 20, 40, 60, 60, 60, 60]);
+        assert_eq!(retry_pause(five, u32::MAX), MAX_RETRY_PAUSE);
+        // An interval longer than the limit stays the pause.
+        let long = Duration::from_secs(300);
+        assert_eq!(retry_pause(long, 3), long);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_time_limit_ends_the_wait_and_leaves_the_work_order() {
+        let mut script = Script::new(true, |_| Ok(claimed_by(2, 10)));
+        let mut out = Vec::new();
+        let start = Instant::now();
+        let end = wait_loop(
+            &mut script,
+            Uuid::from_u128(1),
+            timing(Some(12), 5),
+            &mut out,
+        )
+        .await
+        .unwrap();
+        let WaitEnd::TimedOut { last } = end else {
+            panic!("expected a timeout: {end:?}");
+        };
+        assert_eq!(last.unwrap().status, "CLAIMED");
+        // Requests at 0, 5, 10 and at the limit, 12.
+        assert_eq!(script.polls, 4);
+        assert_eq!(start.elapsed(), Duration::from_secs(12));
+        assert_eq!(lines(&out).len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_of_hours_has_no_limit_of_its_own() {
+        // Six hours of CLAIMED at the default interval, then the end.
+        let polls = 6 * 3_600 / DEFAULT_WAIT_INTERVAL as usize;
+        let mut script = Script::new(true, move |n| {
+            Ok(if n < polls {
+                claimed_by(2, 10)
+            } else {
+                with_status("COMPLETED")
+            })
+        });
+        let mut out = Vec::new();
+        let start = Instant::now();
+        let end = wait_loop(
+            &mut script,
+            Uuid::from_u128(1),
+            timing(None, DEFAULT_WAIT_INTERVAL),
+            &mut out,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(end, WaitEnd::Ended { .. }), "{end:?}");
+        assert_eq!(start.elapsed(), Duration::from_secs(6 * 3_600));
+        assert_eq!(lines(&out).len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_error_that_cannot_be_tried_again_ends_the_wait() {
+        let id = Uuid::from_u128(1);
+
+        // No work order with the id at the first request.
+        let mut script = Script::new(true, |_| {
+            Err(api_error(404, "work_order_not_found", "not found"))
+        });
+        let err = wait_loop(&mut script, id, timing(None, 5), &mut Vec::new())
+            .await
+            .unwrap_err();
+        assert!(
+            err.starts_with(&format!("no work order has the id {id}.")),
+            "{err}"
+        );
+
+        // Deleted while the wait ran.
+        let mut script = Script::new(true, |n| match n {
+            0 => Ok(claimed_by(2, 10)),
+            _ => Err(api_error(404, "work_order_not_found", "not found")),
+        });
+        let err = wait_loop(&mut script, id, timing(None, 5), &mut Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err, gone_text(id));
+
+        // A PAK that the broker refuses: trying again does not help.
+        let mut script = Script::new(true, |_| Err(api_error(401, "unauthorized", "bad PAK")));
+        let err = wait_loop(&mut script, id, timing(None, 5), &mut Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err, "401 unauthorized: bad PAK");
+        assert_eq!(script.polls, 1);
+    }
+
+    #[test]
+    fn the_end_texts_give_the_message_and_the_next_step() {
+        let id = Uuid::from_u128(1);
+        let mut entry = WorkOrderLog {
+            id,
+            work_type: "custom".to_string(),
+            created_at: at(0),
+            claimed_at: None,
+            completed_at: at(60),
+            claimed_by: None,
+            success: false,
+            retries_attempted: 0,
+            result_message: Some("Job default/load ran and failed: BackoffLimitExceeded\n".into()),
+            yaml_content: String::new(),
+            owner_generator_id: None,
+        };
+        assert_eq!(
+            failed_text(id, &entry),
+            format!(
+                "work order {id} ended with a failure: Job default/load ran and failed: \
+                 BackoffLimitExceeded"
+            )
+        );
+        entry.result_message = None;
+        assert!(failed_text(id, &entry).ends_with("The broker gives no message."));
+
+        let text = timed_out_text(id, Duration::from_secs(30), Some(&claimed_by(2, 10)));
+        assert!(
+            text.starts_with("the time limit of 30 seconds ended"),
+            "{text}"
+        );
+        assert!(text.contains("Its last status is CLAIMED."), "{text}");
+        assert!(
+            text.ends_with(&format!("brokkr work-order wait {id}")),
+            "{text}"
+        );
+        let none = timed_out_text(id, Duration::from_secs(30), None);
+        assert!(none.contains("The broker gave no status."), "{none}");
     }
 }
