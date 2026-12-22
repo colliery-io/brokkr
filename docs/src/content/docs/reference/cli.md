@@ -533,6 +533,16 @@ added label "env:prod" to agent "prod-1"
 
 The API form is `POST /api/v1/agents/{id}/labels` with `{"agent_id": "<id>", "label": "env:prod"}`. The body repeats the agent id.
 
+The broker refuses a label with the key `run` on an agent. The key is for the tags of test runs on stacks and work orders. See [The reserved key `run`](../../how-to/managing-stacks/#the-reserved-key-run). The command then shows the message of the broker and exits with status `1`:
+
+```bash
+brokkr agent label prod-1 run:abc
+```
+
+```
+error: 400 reserved_label_key: label `run:abc` uses the reserved key `run`: stacks and work orders can have it, agents cannot
+```
+
 #### `brokkr agent list`
 
 Lists the agents with their name, id, status, cluster and labels. An admin PAK lists all agents. A generator PAK lists only the agents that are registered with its generator. The broker does not show agent labels to a generator PAK, so that list has no `LABELS` column.

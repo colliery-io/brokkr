@@ -88,6 +88,18 @@ A label is one string: non-empty, up to 64 characters, no whitespace. The broker
 | Tier | `tier:frontend`, `tier:backend`, `tier:data` |
 | Criticality | `criticality:critical`, `criticality:standard` |
 
+#### The reserved key `run`
+
+The key `run` is for tags only. A test run labels the stacks and the work orders that it creates with `run:<id>`. Then `brokkr stack list --label run:<id>` and `brokkr work-order list --label run:<id>` find them.
+
+A label on a stack or a work order also targets each agent with the same label. Thus the broker refuses a label with the key `run` on an agent:
+
+- Stacks and work orders accept a label with the key `run`.
+- `POST /api/v1/agents/{id}/labels` refuses `run` and each `run:<value>` with `400 reserved_label_key`. `details.key` is `run`.
+- `brokkr agent label <AGENT> run:<value>` shows the message of the broker and exits with a status that is not `0`.
+
+An agent can have a `run` label from before this rule. The broker does not change it. At start, the broker writes one warning log line for each such label, with the agent and the label. Remove the label with `DELETE /api/v1/agents/{id}/labels/{label}`.
+
 ### Listing Labels
 
 View all labels for a stack:

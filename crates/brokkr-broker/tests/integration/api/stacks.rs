@@ -501,6 +501,45 @@ async fn test_add_stack_label() {
 }
 
 #[tokio::test]
+async fn test_add_stack_label_accepts_reserved_run_key() {
+    // Only agents refuse the key `run`; a stack takes it as a tag (BROKKR-A-0014).
+    let fixture = TestFixture::new();
+    let app = fixture.create_test_router().with_state(fixture.dal.clone());
+    let admin_pak = fixture.admin_pak.clone();
+
+    let generator = fixture.create_test_generator(
+        "Run Generator".to_string(),
+        None,
+        "test_api_key_hash".to_string(),
+    );
+    let stack = fixture.create_test_stack("Run Stack".to_string(), None, generator.id);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/stacks/{}/labels", stack.id))
+                .header("Content-Type", "application/json")
+                .header("Authorization", &admin_pak)
+                .body(Body::from(serde_json::to_string("run:abc").unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["label"], "run:abc");
+}
+
+#[tokio::test]
 async fn test_add_stack_label_duplicate_returns_409() {
     // Re-adding an existing label hits the UNIQUE (stack_id, label) constraint.
     // It must surface as 409 unique_violation (not a blanket 500) so idempotent

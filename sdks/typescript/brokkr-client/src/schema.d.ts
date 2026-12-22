@@ -4272,6 +4272,15 @@ export interface operations {
                     "application/json": components["schemas"]["AgentLabel"];
                 };
             };
+            /** @description The agent_id does not match the path (agent_id_mismatch), or the label uses the reserved key run (reserved_label_key) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Forbidden */
             403: {
                 headers: {

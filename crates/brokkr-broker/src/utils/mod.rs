@@ -27,6 +27,7 @@ pub mod encryption;
 pub mod event_bus;
 pub mod matching;
 pub mod pak;
+pub mod reserved_labels;
 pub mod templating;
 pub mod ui_pak;
 use brokkr_utils::config::{DEFAULT_ADMIN_PAK_HASH, Settings};

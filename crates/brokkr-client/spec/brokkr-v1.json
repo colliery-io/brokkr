@@ -4836,6 +4836,16 @@
             },
             "description": "Successfully added agent label"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The agent_id does not match the path (agent_id_mismatch), or the label uses the reserved key run (reserved_label_key)"
+          },
           "403": {
             "content": {
               "application/json": {

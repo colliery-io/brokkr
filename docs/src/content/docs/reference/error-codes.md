@@ -62,6 +62,7 @@ These come from the database classifier (`ApiError::from_diesel`) on create/upda
 | `invalid_agent` | 400 | Agent payload rejected by validation on `POST /agents` (e.g. empty `name` or `cluster_name`). |
 | `agent_id_mismatch` | 400 | The `agent_id` in the body does not match the agent ID in the path. Raised on the agent event, label, annotation, and target creation endpoints. |
 | `name_and_cluster_required` | 400 | Agent search requires both `name` and `cluster_name` query parameters. |
+| `reserved_label_key` | 400 | `POST /agents/{id}/labels` got a label with the reserved key `run` (`run` or `run:<value>`). Stacks and work orders can have this key. Agents cannot. `details.key` gives the key. See [The reserved key `run`](../../how-to/managing-stacks/#the-reserved-key-run). |
 | `agent_label_not_found` | 404 | The named label does not exist on the agent. |
 | `agent_annotation_not_found` | 404 | The named annotation does not exist on the agent. |
 | `agent_event_not_found` | 404 | No agent event with the given ID. |

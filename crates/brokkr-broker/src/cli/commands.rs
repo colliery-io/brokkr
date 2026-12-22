@@ -183,6 +183,10 @@ pub async fn serve(config: &Settings) -> Result<(), Box<dyn std::error::Error>> 
         }
     );
 
+    // Agents with a label of the reserved key `run` (BROKKR-A-0014): new ones
+    // are refused, old ones are reported here and not changed.
+    utils::reserved_labels::report_reserved_agent_labels(&dal);
+
     // Guard against the unset-encryption-key trap (BROKKR-T-0288) before the
     // key is initialized. An unset key means a fresh random per-process key, so
     // any subscription written by a previous process is already undecryptable

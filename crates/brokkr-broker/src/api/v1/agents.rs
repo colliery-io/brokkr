@@ -21,7 +21,10 @@ use axum::{
 use brokkr_models::models::agent_annotations::{AgentAnnotation, NewAgentAnnotation};
 use brokkr_models::models::agent_events::{AgentEvent, NewAgentEvent};
 use brokkr_models::models::agent_generator_registrations::AgentGeneratorRegistration;
-use brokkr_models::models::agent_labels::{AgentLabel, NewAgentLabel};
+use brokkr_models::models::agent_labels::{
+    AgentLabel, NewAgentLabel, RESERVED_AGENT_LABEL_CODE, RESERVED_AGENT_LABEL_KEY,
+    is_reserved_agent_label, reserved_agent_label_message,
+};
 use brokkr_models::models::agent_targets::{AgentTarget, NewAgentTarget};
 use brokkr_models::models::agents::{Agent, NewAgent};
 use brokkr_models::models::audit_logs::{
@@ -643,6 +646,7 @@ async fn list_labels(
     request_body = NewAgentLabel,
     responses(
         (status = 201, description = "Successfully added agent label", body = AgentLabel),
+        (status = 400, description = "The agent_id does not match the path (agent_id_mismatch), or the label uses the reserved key run (reserved_label_key)", body = ErrorResponse),
         (status = 403, description = "Forbidden", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
     ),
@@ -664,12 +668,31 @@ async fn add_label(
             "body agent_id must match the path agent id",
         ));
     }
+    reject_reserved_agent_label(&new_label.label)?;
     let label = dal
         .agent_labels()
         .create(&new_label)
         .map_err(|e| ApiError::from_diesel(e, format!("failed to add label for agent {id}")))?;
     info!("Successfully added label for agent with ID: {}", id);
     Ok((StatusCode::CREATED, Json(label)))
+}
+
+/// Refuses a label with the reserved key `run` on an agent (BROKKR-A-0014):
+/// 400 `reserved_label_key`, with the key under `details.key`.
+fn reject_reserved_agent_label(label: &str) -> Result<(), ApiError> {
+    if !is_reserved_agent_label(label) {
+        return Ok(());
+    }
+    let mut details = std::collections::BTreeMap::new();
+    details.insert(
+        "key".to_string(),
+        serde_json::Value::String(RESERVED_AGENT_LABEL_KEY.to_string()),
+    );
+    Err(ApiError::bad_request(
+        RESERVED_AGENT_LABEL_CODE,
+        reserved_agent_label_message(label),
+    )
+    .with_details(details))
 }
 
 #[utoipa::path(
@@ -1254,4 +1277,30 @@ async fn list_agent_registrations(
         .list_for_agent(id)
         .map_err(|e| ApiError::from_diesel(e, "failed to list registrations"))?;
     Ok(Json(registrations))
+}
+
+#[cfg(test)]
+mod reserved_label_tests {
+    use super::*;
+
+    #[test]
+    fn a_run_label_on_an_agent_is_refused_with_400_reserved_label_key() {
+        let err = reject_reserved_agent_label("run:abc").expect_err("run:abc must be refused");
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert_eq!(err.code, "reserved_label_key");
+        assert!(
+            err.message.contains("reserved key `run`"),
+            "{}",
+            err.message
+        );
+        let details = err.details.expect("details name the key");
+        assert_eq!(details.get("key"), Some(&Value::String("run".into())));
+    }
+
+    #[test]
+    fn other_agent_labels_pass() {
+        for label in ["prod", "env:prod", "runner:x", "rerun:x"] {
+            assert!(reject_reserved_agent_label(label).is_ok(), "{label}");
+        }
+    }
 }
