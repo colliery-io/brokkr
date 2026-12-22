@@ -405,6 +405,49 @@ async fn status_says_no_report(w: &mut World) {
     w.expect_output("No agent has reported on this stack yet");
 }
 
+// BROKKR-T-0422: `brokkr stack status --wait`. The Run keeps no exit code, so
+// the steps read the text; the CLI's own tests check the codes.
+
+#[then(expr = "the wait says the stack is healthy on the agent {string}")]
+async fn wait_says_healthy(w: &mut World, agent: String) {
+    let agent = w.agent(&agent).name.clone();
+    w.expect_output("is healthy at revision");
+    w.expect_output(&format!("on each agent: {agent}"));
+}
+
+#[then(expr = "the wait stops at once and names the agent {string} as {word}")]
+async fn wait_stops_at_once(w: &mut World, agent: String, state: String) {
+    let agent = w.agent(&agent).name.clone();
+    w.expect_error("is not healthy at revision");
+    w.expect_error(&format!("{agent} ({state})"));
+    let run = w.last();
+    assert!(
+        !run.stderr.contains("timed out"),
+        "the wait ran to the timeout:\n{}",
+        run.show()
+    );
+}
+
+#[then(expr = "the wait times out and names the agent {string} as {word}")]
+async fn wait_times_out(w: &mut World, agent: String, state: String) {
+    let agent = w.agent(&agent).name.clone();
+    w.expect_error("timed out after");
+    w.expect_error(&format!("{agent} ({state})"));
+}
+
+#[then(expr = "the wait stops at once and says the agent {string} is inactive")]
+async fn wait_stops_on_inactive(w: &mut World, agent: String) {
+    let agent = w.agent(&agent).name.clone();
+    w.expect_error("are INACTIVE and apply nothing");
+    w.expect_error(&agent);
+    let run = w.last();
+    assert!(
+        !run.stderr.contains("timed out"),
+        "the wait ran to the timeout:\n{}",
+        run.show()
+    );
+}
+
 #[then(expr = "the list shows the agent {string} with the label {string}")]
 async fn list_shows_agent_with_label(w: &mut World, agent: String, label: String) {
     let agent = w.agent(&agent).name.clone();

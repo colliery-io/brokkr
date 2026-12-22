@@ -309,6 +309,8 @@ brokkr stack logs <stack>
 
 `status` prints the latest revision, then each agent that has the stack with its health report. `events` and `logs` print the broker's retained window of Kubernetes events and pod log lines. The same reads are `GET /api/v1/stacks/{id}/health`, `/events` and `/logs`, open to the owning generator.
 
+To wait until the stack is healthy, add `--wait` to `status`. The command waits until each agent that has the stack reports the latest revision healthy, then exits `0`. It exits `1` when an agent reports degraded or failing, and `124` when `--timeout` ends. See [`brokkr stack status`](../../reference/cli/#brokkr-stack-status).
+
 ## Stack Lifecycle
 
 ### Updating Stacks

@@ -48,7 +48,7 @@ Stacks are collections of Kubernetes resources managed as a unit.
 | GET | `/stacks/:id/deployment-objects` | List deployment objects |
 | POST | `/stacks/:id/deployment-objects` | Create deployment object (`application/json` envelope, or raw `application/yaml` body with `?deletion_marker=`) |
 | POST | `/stacks/:id/deployment-objects/from-template` | Instantiate template |
-| GET | `/stacks/:id/health` | Aggregated stack health (computed on read) |
+| GET | `/stacks/:id/health` | Aggregated stack health (computed on read), with the agents that have not reported on the latest revision (`pending_agents`) |
 | GET | `/stacks/:id/events` | Retained Kubernetes events (6h window; `since`, `limit`) |
 | GET | `/stacks/:id/logs` | Retained pod log lines (6h window; `since`, `limit`) |
 | GET | `/stacks/:id/removal` | Before the delete: the agents that serve the stack. After the delete: the newest removal report of each agent. Works for a deleted stack. |

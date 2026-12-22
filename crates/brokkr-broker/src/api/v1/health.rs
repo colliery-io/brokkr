@@ -75,6 +75,23 @@ pub struct StackHealthResponse {
     pub overall_status: String,
     /// Health per deployment object.
     pub deployment_objects: Vec<DeploymentObjectHealthSummary>,
+    /// The agents that have the stack (by target, label or annotation) and
+    /// have no report on its latest revision yet (BROKKR-T-0422). A client
+    /// that waits for the stack to be healthy waits for these too.
+    #[serde(default)]
+    pub pending_agents: Vec<PendingAgent>,
+}
+
+/// An agent that has a stack and has not reported on its latest revision.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct PendingAgent {
+    /// The agent.
+    pub agent_id: Uuid,
+    /// The name of the agent.
+    pub name: String,
+    /// The status of the agent: ACTIVE or INACTIVE. An INACTIVE agent
+    /// applies nothing, so it does not report.
+    pub status: String,
 }
 
 /// Summary of health for a deployment object within a stack.
@@ -308,7 +325,7 @@ async fn get_stack_health(
 
     // An admin, or the generator that owns the stack (BROKKR-T-0379): the same
     // rule as the stack's events and logs.
-    crate::api::v1::stacks::fetch_owned_stack(&dal, &auth_payload, stack_id).await?;
+    let stack = crate::api::v1::stacks::fetch_owned_stack(&dal, &auth_payload, stack_id).await?;
 
     let health_records = dal
         .deployment_health()
@@ -375,11 +392,59 @@ async fn get_stack_health(
         "unknown".to_string()
     };
 
+    let pending_agents = pending_agents(&dal, &stack, &health_records).map_err(|e| {
+        error!(
+            "Failed to get the pending agents of stack {}: {:?}",
+            stack_id, e
+        );
+        ApiError::internal("failed to get stack health")
+    })?;
+
     Ok(Json(StackHealthResponse {
         stack_id,
         overall_status,
         deployment_objects,
+        pending_agents,
     }))
+}
+
+/// The agents that have the stack and no report on its latest revision
+/// (BROKKR-T-0422). An agent has the stack by target, label or annotation
+/// (`associations`), the same rule as the served pairs that filter the
+/// records. Only agents registered with the stack's generator are named, so
+/// a generator learns of no other agent.
+fn pending_agents(
+    dal: &DAL,
+    stack: &brokkr_models::models::stacks::Stack,
+    records: &[DeploymentHealth],
+) -> Result<Vec<PendingAgent>, diesel::result::Error> {
+    let Some(latest) = dal.deployment_objects().get_latest_for_stack(stack.id)? else {
+        return Ok(Vec::new());
+    };
+    let reported: std::collections::HashSet<Uuid> = records
+        .iter()
+        .filter(|r| r.deployment_object_id == latest.id)
+        .map(|r| r.agent_id)
+        .collect();
+    let has_stack: std::collections::HashSet<Uuid> = dal
+        .stacks()
+        .associations(None, Some(stack.id))?
+        .into_iter()
+        .map(|(agent_id, _)| agent_id)
+        .collect();
+    let mut pending: Vec<PendingAgent> = dal
+        .agents()
+        .list_for_generator(stack.generator_id)?
+        .into_iter()
+        .filter(|a| has_stack.contains(&a.id) && !reported.contains(&a.id))
+        .map(|a| PendingAgent {
+            agent_id: a.id,
+            name: a.name,
+            status: a.status,
+        })
+        .collect();
+    pending.sort_by_key(|p| p.agent_id);
+    Ok(pending)
 }
 
 /// Computes the overall status from a list of health records.
