@@ -46,6 +46,19 @@ jobs:
             fi
           done < <(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | [.name, .version] | @tsv')
 
+          # The Claude Code plugin (BROKKR-T-0427) is semver too, and installs
+          # from this repo as its own marketplace: the plugin manifest and the
+          # marketplace entry must both equal the tag.
+          check_exact() {  # $1 = label, $2 = version string
+            if [ "$2" != "$TAG" ]; then
+              echo "::error::$1 = $2, expected $TAG"; fail=1
+            fi
+          }
+          check_exact "claude plugin (plugin/.claude-plugin/plugin.json)" \
+            "$(jq -r .version plugin/.claude-plugin/plugin.json)"
+          check_exact "claude marketplace entry (.claude-plugin/marketplace.json)" \
+            "$(jq -r '.plugins[] | select(.name == "brokkr") | .version' .claude-plugin/marketplace.json)"
+
           # SDK manifests use PEP 440 / npm prerelease spellings that differ
           # from semver (0.7.0rc1 vs 0.7.0-rc.1), so compare the numeric base —
           # enough to catch a forgotten lockstep bump.

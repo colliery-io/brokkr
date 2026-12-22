@@ -1,0 +1,15 @@
+{
+  "name": "brokkr",
+  "description": "Marketplace for the brokkr plugin: Claude Code skills to drive Brokkr from a repository or a CI job.",
+  "owner": {
+    "name": "colliery-io"
+  },
+  "plugins": [
+    {
+      "name": "brokkr",
+      "source": "./plugin",
+      "description": "Skills for Brokkr, the environment-aware control plane that distributes Kubernetes objects to many clusters.",
+      "version": "0.12.1"
+    }
+  ]
+}
