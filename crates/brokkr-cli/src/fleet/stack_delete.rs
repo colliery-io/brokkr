@@ -27,8 +27,7 @@ use chrono::{DateTime, Utc};
 use clap::Args;
 use uuid::Uuid;
 
-/// The exit status of a wait that timed out, as `timeout(1)` gives it.
-pub const EXIT_TIMED_OUT: i32 = 124;
+use crate::error::CliError;
 
 /// An agent with no heartbeat for this long is offline: it does not prune.
 /// The agent sends a heartbeat each poll, 10 s by default.
@@ -55,7 +54,7 @@ pub struct StackDeleteArgs {
     interval: u64,
 }
 
-pub async fn delete(client: &BrokkrClient, args: StackDeleteArgs) -> Result<(), String> {
+pub async fn delete(client: &BrokkrClient, args: StackDeleteArgs) -> Result<(), CliError> {
     // Hold the id: after the delete, a new stack can take the same name.
     let stack = client
         .find_stack(&args.stack)
@@ -115,19 +114,18 @@ pub async fn delete(client: &BrokkrClient, args: StackDeleteArgs) -> Result<(), 
             println!("{line}");
         }
         if wait.waiting().is_empty() {
-            return wait.outcome(&stack.name);
+            return Ok(wait.outcome(&stack.name)?);
         }
         let pause = match deadline {
             None => interval,
             Some(deadline) => {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
-                    eprintln!(
-                        "error: timed out after {} s. No removal report from: {}",
+                    return Err(CliError::TimedOut(format!(
+                        "timed out after {} s. No removal report from: {}",
                         args.timeout.unwrap_or_default(),
                         wait.waiting().join(", ")
-                    );
-                    std::process::exit(EXIT_TIMED_OUT);
+                    )));
                 }
                 interval.min(left)
             }
