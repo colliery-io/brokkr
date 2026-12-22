@@ -303,6 +303,42 @@ pub async fn get_all_objects_by_annotation(
     annotation_value: &str,
     watch_namespace: Option<&str>,
 ) -> Result<Vec<DynamicObject>, Box<dyn std::error::Error>> {
+    get_all_objects_matching(k8s_client, watch_namespace, |obj| {
+        obj.metadata
+            .annotations
+            .as_ref()
+            .and_then(|annotations| annotations.get(annotation_key))
+            .is_some_and(|value| value == annotation_value)
+    })
+    .await
+}
+
+/// The ids of the stacks that this agent applied and that still have objects
+/// on the cluster: each object with `brokkr.io/owner-id` = `agent_id` and a
+/// `k8s.brokkr.io/stack` annotation. The scan is the same as
+/// [`get_all_objects_by_annotation`]: all namespaces, or `watch_namespace` and
+/// the cluster-scoped kinds. Gap detection seeds its set with this after a
+/// restart (BROKKR-T-0431).
+pub async fn managed_stack_ids(
+    k8s_client: &K8sClient,
+    agent_id: &Uuid,
+    watch_namespace: Option<&str>,
+) -> Result<std::collections::HashSet<Uuid>, Box<dyn std::error::Error>> {
+    let objects = get_all_objects_matching(k8s_client, watch_namespace, |obj| {
+        verify_object_ownership(obj, agent_id)
+    })
+    .await?;
+    Ok(crate::managed_stacks::owned_stack_ids(&objects, agent_id))
+}
+
+/// Lists each kind the agent can list and keeps the objects that `keep`
+/// accepts. A kind that fails to list is logged and skipped; when each kind
+/// fails, the result is an error.
+async fn get_all_objects_matching(
+    k8s_client: &K8sClient,
+    watch_namespace: Option<&str>,
+    keep: impl Fn(&DynamicObject) -> bool,
+) -> Result<Vec<DynamicObject>, Box<dyn std::error::Error>> {
     let mut results = Vec::new();
 
     let discovery = Discovery::new(k8s_client.clone())
@@ -340,28 +376,22 @@ pub async fn get_all_objects_by_annotation(
             attempted += 1;
             match api.list(&Default::default()).await {
                 Ok(list) => {
-                    let matching_objects = list
-                        .items
-                        .into_iter()
-                        .filter(|obj| {
-                            obj.metadata
-                                .annotations
-                                .as_ref()
-                                .and_then(|annotations| annotations.get(annotation_key))
-                                .is_some_and(|value| value == annotation_value)
-                        })
-                        .map(|mut obj| {
-                            // Set TypeMeta directly
-                            obj.types = Some(TypeMeta {
-                                api_version: if ar.group.is_empty() {
-                                    ar.version.clone()
-                                } else {
-                                    format!("{}/{}", ar.group, ar.version)
-                                },
-                                kind: ar.kind.clone(),
+                    let matching_objects =
+                        list.items
+                            .into_iter()
+                            .filter(|obj| keep(obj))
+                            .map(|mut obj| {
+                                // Set TypeMeta directly
+                                obj.types = Some(TypeMeta {
+                                    api_version: if ar.group.is_empty() {
+                                        ar.version.clone()
+                                    } else {
+                                        format!("{}/{}", ar.group, ar.version)
+                                    },
+                                    kind: ar.kind.clone(),
+                                });
+                                obj
                             });
-                            obj
-                        });
                     results.extend(matching_objects);
                 }
                 Err(e) => {

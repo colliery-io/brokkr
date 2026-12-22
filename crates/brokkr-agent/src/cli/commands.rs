@@ -60,12 +60,11 @@
 
 use crate::{
     broker, broker_sdk, broker_ws, deployment_health, diagnostics, health, k8s, kube_events,
-    pod_logs, webhooks, work_orders,
+    managed_stacks, pod_logs, webhooks, work_orders,
 };
 use brokkr_utils::config::Settings;
 use brokkr_utils::telemetry::prelude::*;
 use brokkr_wire::WsMessage;
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
@@ -363,9 +362,11 @@ pub async fn start(
     let health_check_interval_secs = config.agent.deployment_health_interval.unwrap_or(60);
     let mut health_check_interval = interval(Duration::from_secs(health_check_interval_secs));
 
-    // Track stack IDs from the previous reconcile cycle. Used for gap detection:
-    // if a stack disappears between cycles its K8s resources must be cleaned up.
-    let mut previous_stack_ids: HashSet<Uuid> = HashSet::new();
+    // The stacks this agent manages, for gap detection: if a stack leaves the
+    // agent's stacks its K8s resources must be cleaned up. The first active
+    // cycle seeds the set from the cluster, so a stack deleted while the agent
+    // was down is pruned too (BROKKR-T-0431).
+    let mut stack_gap = managed_stacks::StackGapTracker::new();
 
     // Create health checker
     let health_checker = deployment_health::HealthChecker::new(k8s_client.clone())
@@ -496,10 +497,27 @@ pub async fn start(
                         // nothing and keep the last known set.
                         match broker::fetch_associated_stack_ids(&sdk_client, &agent).await {
                             Ok(current_stack_ids) => {
-                                let removed_stacks: Vec<Uuid> = previous_stack_ids
-                                    .difference(&current_stack_ids)
-                                    .copied()
-                                    .collect();
+                                // After a restart the set in memory is empty.
+                                // Add the stacks that still have objects with
+                                // this agent's marker on the cluster. On an
+                                // error, try again next cycle; gap detection
+                                // from memory goes on meanwhile.
+                                if !stack_gap.is_seeded() {
+                                    match k8s::api::managed_stack_ids(
+                                        &k8s_client,
+                                        &agent.id,
+                                        config.agent.watch_namespace.as_deref(),
+                                    )
+                                    .await
+                                    {
+                                        Ok(on_cluster) => {
+                                            info!(count = on_cluster.len(), "found the stacks this agent applied on the cluster");
+                                            stack_gap.seed(on_cluster);
+                                        }
+                                        Err(e) => warn!("could not read the stacks this agent applied from the cluster; will try again next cycle: {}", e),
+                                    }
+                                }
+                                let removed_stacks = stack_gap.removed(current_stack_ids);
                                 for stack_id in &removed_stacks {
                                     info!(%stack_id, "stack removed from targets; cleaning up K8s resources");
                                     let outcome = k8s::api::delete_stack_resources(
@@ -517,7 +535,6 @@ pub async fn start(
                                     // this report (BROKKR-T-0425).
                                     broker::report_stack_removal(&sdk_client, &agent, *stack_id, outcome).await;
                                 }
-                                previous_stack_ids = current_stack_ids;
                             }
                             Err(e) => {
                                 warn!("could not read the agent's stacks; skipping gap detection this cycle: {}", e);
