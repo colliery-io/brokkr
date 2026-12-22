@@ -14,6 +14,8 @@
 use brokkr_client::{AGENT_ACTIVE, AGENT_INACTIVE, BrokkrClient};
 use clap::{Args, Subcommand, ValueEnum};
 
+use crate::error::CliError;
+
 mod stack_delete;
 
 /// The longest label the broker accepts.
@@ -418,7 +420,7 @@ pub async fn agent(client: &BrokkrClient, command: AgentCommand) -> Result<(), S
     Ok(())
 }
 
-pub async fn stack(client: &BrokkrClient, command: StackCommand) -> Result<(), String> {
+pub async fn stack(client: &BrokkrClient, command: StackCommand) -> Result<(), CliError> {
     match command {
         StackCommand::Label(args) => {
             let (stack, added) = client
@@ -473,7 +475,7 @@ pub async fn stack(client: &BrokkrClient, command: StackCommand) -> Result<(), S
                 .await
                 .map_err(|e| e.to_string())?;
             if args.output == OutputFormat::Json {
-                return print_json(&stacks);
+                return Ok(print_json(&stacks)?);
             }
             if stacks.is_empty() {
                 if args.labels.is_empty() {
@@ -668,9 +670,6 @@ pub fn status_report(
 // wait keeps each agent that it saw: an agent that drops out of the answer
 // after a new revision is `pending`.
 // ---------------------------------------------------------------------------
-
-/// The exit code when the wait times out, as `timeout(1)` uses.
-pub const EXIT_TIMED_OUT: u8 = 124;
 
 /// How long after a revision is submitted the wait accepts that no agent has
 /// reported on it. The agent reports health each 60 seconds by
@@ -935,7 +934,7 @@ async fn wait_status(
     client: &BrokkrClient,
     stack: &brokkr_client::types::Stack,
     args: &StackStatusArgs,
-) -> Result<(), String> {
+) -> Result<(), CliError> {
     println!(
         "waiting for stack \"{}\" ({}) to be healthy on each agent",
         stack.name, stack.id
@@ -969,11 +968,8 @@ async fn wait_status(
             println!("{message}");
             Ok(())
         }
-        WaitOutcome::Failed(message) => Err(message),
-        WaitOutcome::TimedOut(message) => {
-            eprintln!("error: {message}");
-            std::process::exit(EXIT_TIMED_OUT.into());
-        }
+        WaitOutcome::Failed(message) => Err(CliError::Failed(message)),
+        WaitOutcome::TimedOut(message) => Err(CliError::TimedOut(message)),
     }
 }
 

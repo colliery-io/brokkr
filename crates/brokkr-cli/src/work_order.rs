@@ -26,6 +26,7 @@ use clap::{ArgGroup, Args, Subcommand, ValueEnum};
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::error::CliError;
 use crate::fleet::{OutputFormat, parse_label, print_json, print_table};
 
 /// The statuses of a work order that has ended. The broker answers them
@@ -282,7 +283,7 @@ pub fn parse_annotation(raw: &str) -> Result<(String, String), String> {
     }
 }
 
-pub async fn work_order(client: &BrokkrClient, command: WorkOrderCommand) -> Result<(), String> {
+pub async fn work_order(client: &BrokkrClient, command: WorkOrderCommand) -> Result<(), CliError> {
     match command {
         WorkOrderCommand::Create(args) => create(client, args).await,
         WorkOrderCommand::List(args) => {
@@ -291,7 +292,7 @@ pub async fn work_order(client: &BrokkrClient, command: WorkOrderCommand) -> Res
                 .await
                 .map_err(|e| explain(&e, None))?;
             if args.output == OutputFormat::Json {
-                return print_json(&work_orders);
+                return Ok(print_json(&work_orders)?);
             }
             if work_orders.is_empty() && !args.labels.is_empty() {
                 println!(
@@ -392,7 +393,8 @@ pub async fn work_order(client: &BrokkrClient, command: WorkOrderCommand) -> Res
                     "work order {} has ended ({}). A work order that ended stays in the log \
                      and cannot be deleted.",
                     args.id, found.status
-                ));
+                )
+                .into());
             }
             client
                 .delete_work_order(args.id)
@@ -462,11 +464,11 @@ pub async fn work_order(client: &BrokkrClient, command: WorkOrderCommand) -> Res
     }
 }
 
-async fn create(client: &BrokkrClient, args: CreateArgs) -> Result<(), String> {
+async fn create(client: &BrokkrClient, args: CreateArgs) -> Result<(), CliError> {
     let yaml_content = std::fs::read_to_string(&args.filename)
         .map_err(|e| format!("cannot read the file {}: {e}", args.filename.display()))?;
     if yaml_content.trim().is_empty() {
-        return Err(format!("the file {} is empty", args.filename.display()));
+        return Err(format!("the file {} is empty", args.filename.display()).into());
     }
 
     // Each agent by name or id. The names stay for the texts.
@@ -480,7 +482,7 @@ async fn create(client: &BrokkrClient, args: CreateArgs) -> Result<(), String> {
             // command that registers the agent (BROKKR-T-0410).
             Err(e) => match Uuid::parse_str(given) {
                 Ok(id) => agents.push((id, id.to_string())),
-                Err(_) => return Err(unknown_agent_text(&e.to_string())),
+                Err(_) => return Err(unknown_agent_text(&e.to_string()).into()),
             },
         }
     }
@@ -510,9 +512,9 @@ async fn create(client: &BrokkrClient, args: CreateArgs) -> Result<(), String> {
                 BrokkrError::Api(body, _) => body.message.as_str(),
                 _ => "",
             };
-            return Err(not_registered_message(message, &agents, generator));
+            return Err(not_registered_message(message, &agents, generator).into());
         }
-        Err(e) => return Err(explain(&e, None)),
+        Err(e) => return Err(explain(&e, None).into()),
     };
     print!(
         "{}",
@@ -524,10 +526,6 @@ async fn create(client: &BrokkrClient, args: CreateArgs) -> Result<(), String> {
     }
     Ok(())
 }
-
-/// The exit status of a wait whose time limit ended before the work order
-/// ended. It is the status of timeout(1). The work order continues.
-pub const EXIT_TIMED_OUT: i32 = 124;
 
 /// The longest pause between two requests while the broker does not answer.
 const MAX_RETRY_PAUSE: Duration = Duration::from_secs(60);
@@ -585,9 +583,10 @@ impl WaitSource for ClientSource<'_> {
 }
 
 /// `brokkr work-order wait`, and the wait of `create --wait`. Returns
-/// `Ok` for COMPLETED and `Err` for FAILED or an error. A time limit that
-/// ends first exits the process with [`EXIT_TIMED_OUT`].
-async fn wait(client: &BrokkrClient, id: Uuid, timing: WaitTiming) -> Result<(), String> {
+/// `Ok` for COMPLETED, [`CliError::Failed`] for FAILED or an error, and
+/// [`CliError::TimedOut`] when the time limit ends first. The work order
+/// continues after a timeout.
+async fn wait(client: &BrokkrClient, id: Uuid, timing: WaitTiming) -> Result<(), CliError> {
     println!(
         "waiting for work order {id}. The command asks the broker for its status each {} \
          seconds.",
@@ -605,16 +604,16 @@ async fn wait(client: &BrokkrClient, id: Uuid, timing: WaitTiming) -> Result<(),
             if entry.success {
                 Ok(())
             } else {
-                Err(failed_text(id, &entry))
+                Err(CliError::Failed(failed_text(id, &entry)))
             }
         }
         WaitEnd::TimedOut { last } => {
             let _ = out.flush();
-            eprintln!(
-                "error: {}",
-                timed_out_text(id, timing.timeout.unwrap_or_default(), last.as_deref())
-            );
-            std::process::exit(EXIT_TIMED_OUT);
+            Err(CliError::TimedOut(timed_out_text(
+                id,
+                timing.timeout.unwrap_or_default(),
+                last.as_deref(),
+            )))
         }
     }
 }

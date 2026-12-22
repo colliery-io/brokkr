@@ -14,6 +14,7 @@
 //! the owner with `--generator`.
 
 mod config;
+mod error;
 mod fleet;
 mod generator;
 mod work_order;
@@ -22,6 +23,7 @@ use brokkr_client::types::AgentGeneratorRegistration;
 use brokkr_client::{ApplyOutcome, BrokkrClient, BrokkrError};
 use clap::{ArgGroup, Args, Parser, Subcommand};
 use config::{ConfigLayer, ResolvedConfig};
+use error::CliError;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use uuid::Uuid;
@@ -156,14 +158,16 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("error: {message}");
-            ExitCode::FAILURE
+        // The one place that sets the exit code (BROKKR-A-0015): 0 success,
+        // 1 failure or error, 124 timeout. Clap exits 2 on a usage error.
+        Err(error) => {
+            eprintln!("error: {}", error.message());
+            ExitCode::from(error.exit_code())
         }
     }
 }
 
-async fn run(cli: Cli) -> Result<(), String> {
+async fn run(cli: Cli) -> Result<(), CliError> {
     let resolved = resolve_connection(&cli.connection)?;
     let client = BrokkrClient::builder(resolved.broker_url)
         .token(resolved.pak)
@@ -171,15 +175,15 @@ async fn run(cli: Cli) -> Result<(), String> {
         .map_err(|e| format!("failed to build client: {e}"))?;
 
     match cli.command {
-        Command::Apply(args) => apply(&client, args).await,
-        Command::Register(args) => register(&client, args).await,
-        Command::Deregister(args) => deregister(&client, args).await,
-        Command::Registrations(args) => registrations(&client, args).await,
-        Command::Agent(command) => fleet::agent(&client, command).await,
+        Command::Apply(args) => Ok(apply(&client, args).await?),
+        Command::Register(args) => Ok(register(&client, args).await?),
+        Command::Deregister(args) => Ok(deregister(&client, args).await?),
+        Command::Registrations(args) => Ok(registrations(&client, args).await?),
+        Command::Agent(command) => Ok(fleet::agent(&client, command).await?),
         Command::Stack(command) => fleet::stack(&client, command).await,
-        Command::Generator(command) => generator::generator(&client, command).await,
+        Command::Generator(command) => Ok(generator::generator(&client, command).await?),
         Command::WorkOrder(command) => work_order::work_order(&client, command).await,
-        Command::Whoami => generator::whoami(&client).await,
+        Command::Whoami => Ok(generator::whoami(&client).await?),
     }
 }
 
