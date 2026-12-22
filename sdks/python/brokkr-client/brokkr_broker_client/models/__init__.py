@@ -68,6 +68,9 @@ from .stack import Stack
 from .stack_annotation import StackAnnotation
 from .stack_health_response import StackHealthResponse
 from .stack_label import StackLabel
+from .stack_removal_report import StackRemovalReport
+from .stack_removal_request import StackRemovalRequest
+from .stack_removal_response import StackRemovalResponse
 from .stack_template import StackTemplate
 from .submit_diagnostic_result import SubmitDiagnosticResult
 from .template_annotation import TemplateAnnotation
@@ -156,6 +159,9 @@ __all__ = (
     "StackAnnotation",
     "StackHealthResponse",
     "StackLabel",
+    "StackRemovalReport",
+    "StackRemovalRequest",
+    "StackRemovalResponse",
     "StackTemplate",
     "SubmitDiagnosticResult",
     "TemplateAnnotation",

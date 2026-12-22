@@ -51,6 +51,7 @@ Stacks are collections of Kubernetes resources managed as a unit.
 | GET | `/stacks/:id/health` | Aggregated stack health (computed on read) |
 | GET | `/stacks/:id/events` | Retained Kubernetes events (6h window; `since`, `limit`) |
 | GET | `/stacks/:id/logs` | Retained pod log lines (6h window; `since`, `limit`) |
+| GET | `/stacks/:id/removal` | Before the delete: the agents that serve the stack. After the delete: the newest removal report of each agent. Works for a deleted stack. |
 
 #### Agents
 Agents run in Kubernetes clusters and apply deployment objects.
@@ -71,6 +72,7 @@ Agents run in Kubernetes clusters and apply deployment objects.
 | POST | `/agents/:id/annotations` | Add annotation to agent |
 | DELETE | `/agents/:id/annotations/:key` | Remove annotation from agent |
 | GET | `/agents/:id/stacks` | List agent's associated stacks |
+| POST | `/agents/:id/stacks/:stack_id/removal` | The agent reports that it removed the resources of a deleted stack (`SUCCESS` or `FAILURE`). `409` if the stack is not deleted. |
 | GET | `/agents/:id/targets` | List agent's stack targets |
 | POST | `/agents/:id/targets` | Add stack target (requires registration with the stack's generator) |
 | DELETE | `/agents/:id/targets/:stack_id` | Remove stack target (requires registration with the stack's generator) |
