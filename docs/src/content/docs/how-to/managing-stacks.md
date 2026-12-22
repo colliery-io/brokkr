@@ -353,6 +353,8 @@ Soft deletion does three things, atomically via a database trigger:
 
 No manual step is needed: deleting the stack is sufficient. On its next poll, each agent that had the stack sees that the stack is not in its stacks, and removes the resources of the stack. Then the agent sends a removal report to the broker (`POST /api/v1/agents/{id}/stacks/{stack_id}/removal`). The broker keeps the report on the deletion marker, so `GET /api/v1/stacks/{id}/removal` gives it after the delete.
 
+An agent that is stopped when you delete the stack removes the resources when it starts again. On its first poll as `ACTIVE`, the agent finds the stacks that it applied from the objects on the cluster, not from its memory. It removes the resources of each of these stacks that is not in its stacks, and sends the removal report. An `INACTIVE` agent removes nothing until an admin activates it.
+
 ### Understanding Deletion Markers
 
 You can also create a deletion marker yourself by submitting a deployment object with `is_deletion_marker: true`. This removes the stack's resources from clusters while keeping the stack itself alive—useful for clearing out a stack you intend to repopulate. For stack deletion, the marker is created for you by the trigger described above.

@@ -5,10 +5,11 @@
  */
 
 use brokkr_agent::k8s::api::{
-    apply_k8s_objects, create_k8s_client, delete_k8s_objects, dynamic_api,
-    get_all_objects_by_annotation, reconcile_target_state, validate_k8s_objects,
+    apply_k8s_objects, create_k8s_client, delete_k8s_objects, delete_stack_resources, dynamic_api,
+    get_all_objects_by_annotation, managed_stack_ids, reconcile_target_state, validate_k8s_objects,
 };
 use brokkr_agent::k8s::objects::{BROKKR_AGENT_OWNER_ANNOTATION, CHECKSUM_ANNOTATION, STACK_LABEL};
+use brokkr_agent::managed_stacks::StackGapTracker;
 use k8s_openapi::api::core::v1::ConfigMap;
 use k8s_openapi::api::core::v1::Namespace;
 use kube::api::{DynamicObject, GroupVersionKind, Patch, PatchParams};
@@ -1584,4 +1585,101 @@ async fn test_reconcile_namespace_rollback_on_failure() {
             panic!("Unexpected error checking namespace: {:?}", e);
         }
     }
+}
+
+// BROKKR-T-0431: the agent applied stack S, stopped, S was deleted, the agent
+// started. A new process has nothing in memory; it finds S from the objects
+// with its own marker on the cluster and prunes them. An object a user made
+// by hand with the stack annotation, and another agent's object, stay.
+#[tokio::test]
+async fn test_restarted_agent_prunes_a_stack_the_broker_no_longer_sends() {
+    let test_namespace = format!("test-restart-prune-{}", Uuid::new_v4());
+    let agent = Uuid::new_v4();
+    let other_agent = Uuid::new_v4();
+    let deleted_stack = Uuid::new_v4().to_string();
+    let other_stack = Uuid::new_v4().to_string();
+    let checksum = format!("test-checksum-{}", Uuid::new_v4());
+
+    let (client, _discovery) = setup().await;
+    setup_namespace(&client, &test_namespace, &agent).await;
+
+    let config_map = |name: &str, stack: &str| -> DynamicObject {
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "name": name,
+                "namespace": test_namespace,
+                "annotations": { STACK_LABEL: stack, CHECKSUM_ANNOTATION: checksum }
+            },
+            "data": { "key": name }
+        }))
+        .unwrap()
+    };
+
+    // The agent applies the stack (the first process).
+    reconcile_target_state(
+        &[config_map("applied", &deleted_stack)],
+        client.clone(),
+        &deleted_stack,
+        &checksum,
+        &agent,
+        None,
+    )
+    .await
+    .expect("the agent applies the stack");
+    // Another agent applies another stack in the same namespace.
+    reconcile_target_state(
+        &[config_map("other-agent", &other_stack)],
+        client.clone(),
+        &other_stack,
+        &checksum,
+        &other_agent,
+        None,
+    )
+    .await
+    .expect("the other agent applies its stack");
+    // A user makes an object by hand with the stack annotation, no owner id.
+    let cm_api = Api::<ConfigMap>::namespaced(client.clone(), &test_namespace);
+    cm_api
+        .patch(
+            "by-hand",
+            &PatchParams::apply("test-user"),
+            &Patch::Apply(serde_json::to_value(config_map("by-hand", &deleted_stack)).unwrap()),
+        )
+        .await
+        .expect("the user makes an object by hand");
+
+    // A new process: the set comes from the cluster.
+    let on_cluster = managed_stack_ids(&client, &agent, None)
+        .await
+        .expect("the agent reads its stacks from the cluster");
+    let deleted_id = Uuid::parse_str(&deleted_stack).unwrap();
+    assert!(on_cluster.contains(&deleted_id));
+    assert!(!on_cluster.contains(&Uuid::parse_str(&other_stack).unwrap()));
+
+    let mut tracker = StackGapTracker::new();
+    tracker.seed(on_cluster);
+    // The broker no longer sends the stack.
+    let removed = tracker.removed(Default::default());
+    assert_eq!(removed, vec![deleted_id]);
+
+    delete_stack_resources(&deleted_stack, client.clone(), &agent, None)
+        .await
+        .expect("the agent prunes the stack");
+
+    assert!(
+        wait_for_deletion(&cm_api, "applied", 30).await,
+        "the object the agent applied is pruned"
+    );
+    assert!(
+        cm_api.get("by-hand").await.is_ok(),
+        "the object a user made by hand stays"
+    );
+    assert!(
+        cm_api.get("other-agent").await.is_ok(),
+        "the object of another agent stays"
+    );
+
+    cleanup(&client, &test_namespace).await;
 }

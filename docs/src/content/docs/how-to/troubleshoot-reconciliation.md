@@ -43,6 +43,12 @@ If resources persist after stack deletion:
 
 3. **Check owner references**: Resources with owner references are skipped during pruning. They'll be cleaned up when their owner is deleted.
 
+4. **Check the owner annotation**: The agent removes only the objects that have its own agent UUID in the `brokkr.io/owner-id` annotation. It does not remove an object without this annotation, or an object with the UUID of a different agent. If a person copied the `k8s.brokkr.io/stack` annotation to an object, remove that object manually.
+
+5. **Check the agent status**: An `INACTIVE` agent removes nothing. Activate the agent. Then, on its first poll as `ACTIVE`, the agent removes the resources of each deleted stack.
+
+6. **Check the agent logs after a restart**: When the agent starts, it finds the stacks that it applied from the annotations on the cluster objects. Then it removes the resources of each stack that the broker does not send. Look for the log line `found the stacks this agent applied on the cluster`. If the agent cannot list the objects (RBAC), it logs `could not read the stacks this agent applied from the cluster` and tries again on the next poll.
+
 ## Validation Failures
 
 If deployments fail validation:

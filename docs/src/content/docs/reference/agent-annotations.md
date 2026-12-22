@@ -77,6 +77,8 @@ During each reconciliation the agent lists the objects annotated with the stack'
 - Objects with `metadata.ownerReferences` are never deleted by the agent — their owning controller is responsible for cleanup.
 - Before deleting, the agent verifies `brokkr.io/owner-id` matches its own agent UUID (`objects.rs:verify_object_ownership`).
 
+When a stack leaves the stacks of the agent (for example, the stack is deleted), the agent removes each object that has the `k8s.brokkr.io/stack` value of that stack and its own `brokkr.io/owner-id`. After a restart, the agent finds the stacks that it manages from these two annotations on the cluster objects (`k8s/api.rs:managed_stack_ids`), on its first poll as `ACTIVE`. Thus a stack deleted while the agent was stopped is removed too.
+
 ## Related Documentation
 
 - [Understanding Reconciliation](../../explanation/reconciliation/) — the apply/prune loop
