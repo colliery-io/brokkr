@@ -467,6 +467,49 @@ async fn test_add_agent_label_duplicate_returns_409() {
 }
 
 #[tokio::test]
+async fn test_add_agent_label_with_reserved_run_key_returns_400() {
+    // The key `run` is for stacks and work orders only (BROKKR-A-0014).
+    let fixture = TestFixture::new();
+    let app = fixture.create_test_router().with_state(fixture.dal.clone());
+    let admin_pak = fixture.admin_pak.clone();
+
+    let test_agent = fixture.create_test_agent("Run Agent".to_string(), "Run Cluster".to_string());
+    let body = serde_json::json!({ "agent_id": test_agent.id, "label": "run:abc" });
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/agents/{}/labels", test_agent.id))
+                .header("Content-Type", "application/json")
+                .header("Authorization", admin_pak)
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {json}");
+    assert_eq!(json["code"], "reserved_label_key");
+    assert_eq!(json["details"]["key"], "run");
+    assert!(
+        json["message"].as_str().unwrap().contains("run:abc"),
+        "body: {json}"
+    );
+    assert!(
+        fixture
+            .dal
+            .agent_labels()
+            .list_for_agent(test_agent.id)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn test_remove_agent_label() {
     let fixture = TestFixture::new();
     let app = fixture.create_test_router().with_state(fixture.dal.clone());
