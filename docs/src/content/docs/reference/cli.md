@@ -460,10 +460,10 @@ Every command that adds something is safe to run again. If the label or the targ
 | `brokkr stack label <STACK> <LABEL>` | admin or owning generator | Adds a label to the stack. |
 | `brokkr stack target <STACK> <AGENT>` | admin or owning generator | Sends the stack to the agent. |
 | `brokkr stack list` | admin or generator | Lists the stacks. |
-| `brokkr stack status <STACK>` | admin or owning generator | The latest revision, the agents that have the stack with their health, and the stack's health. |
+| `brokkr stack status <STACK> [--wait [--timeout SECONDS] [--interval SECONDS]]` | admin or owning generator | The latest revision, the agents that have the stack with their health, and the stack's health. With `--wait`, waits until the stack is healthy. |
 | `brokkr stack events <STACK> [--limit N]` | admin or owning generator | The retained Kubernetes events of the stack. |
 | `brokkr stack logs <STACK> [--limit N]` | admin or owning generator | The retained pod log lines of the stack. |
-| `brokkr stack delete <STACK>` | admin or owning generator | Deletes the stack; each agent that has it removes its resources on its next poll. |
+| `brokkr stack delete <STACK> [--wait] [--timeout S] [--interval S]` | admin or owning generator | Deletes the stack; each agent that has it removes its resources on its next poll. With `--wait`, waits for the report of each agent. |
 
 #### `brokkr agent create`
 
@@ -601,6 +601,48 @@ prod-1  d1a2b3c4-...       healthy  2026-11-07T15:00:30+00:00
 
 Before any agent has reported, the table is replaced by one line that says so. This is `GET /api/v1/stacks/{id}/deployment-objects` and `GET /api/v1/stacks/{id}/health`; the generator that owns the stack may read both.
 
+##### Wait until the stack is healthy: `--wait`
+
+With `--wait`, the command waits until each agent that has the stack reports the latest revision healthy. It reads the status again after each interval and prints one line for each change, not one line for each read.
+
+```bash
+brokkr stack status payments --wait --timeout 600
+```
+
+```
+waiting for stack "payments" (a1b2c3d4-...) to be healthy on each agent
+latest revision: sequence 8
+agent "prod-1": no report on revision 8 yet
+agent "prod-1": healthy at revision 8
+stack "payments" is healthy at revision 8 on each agent: prod-1
+```
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--wait` | off | Wait until the stack is healthy. |
+| `--timeout <SECONDS>` | no limit | Stop the wait after this many seconds. Requires `--wait`. |
+| `--interval <SECONDS>` | `5` | The time between two reads. Requires `--wait`. |
+
+The rules:
+
+- The latest revision is the newest deployment object of the stack. An agent is healthy only when its report on the latest revision is `healthy`. A healthy report on an older revision does not count, so a wait after a new `brokkr apply` waits for the new revision.
+- The agents that have the stack are the agents that get it by target, label or annotation. The broker's stack health names each one that has no report on the latest revision in `pending_agents`. The command waits for these agents too, so the wait ends only when each agent that has the stack is healthy.
+- An agent that has the stack, has no report on the latest revision and is INACTIVE applies nothing. The command stops at once and names it. Activate it with `brokkr agent activate`.
+- An older broker does not send `pending_agents`. With an older broker, the command knows only the agents that reported on the latest revision, and the agents that it saw during the wait.
+- When an agent reports the latest revision `degraded` or `failing`, the command stops at once. It does not wait for the timeout.
+- When no agent has reported on the latest revision, the command waits for 120 seconds after the latest revision was submitted. The agent reports health each 60 seconds by default. After that time, the command stops: no agent has the stack.
+- An agent reports `unknown` for a stack with no pods. Such a stack does not become healthy, and the wait ends at the timeout.
+- When the latest revision is a deletion marker or the stack has no revision, the command stops at once.
+
+Exit codes of `brokkr stack status --wait`:
+
+| Code | Meaning |
+|------|---------|
+| `0` | Each agent that has the stack reports the latest revision healthy. |
+| `1` | An agent reports the latest revision degraded or failing, an INACTIVE agent has the stack and no report on it, no agent has the stack, the stack has no revision or its latest revision is a deletion marker, or an error occurred (for example, the broker is not available). The command prints `error: <message>` to stderr. The message names the agents that are not healthy. |
+| `124` | The timeout ended before the stack was healthy. The command prints `error: timed out after <N> seconds: ...` to stderr, with the agents that are not healthy and their state. |
+| `2` | A usage error, for example `--timeout` without `--wait`. |
+
 #### `brokkr stack events` and `brokkr stack logs`
 
 The retained Kubernetes events of the stack, and the retained pod log lines. The broker keeps a short window (at most six hours). Only pods whose template carries the `brokkr.io/stream-logs` annotation are streamed. `--limit N` caps the rows, newest first; the broker's default is 500.
@@ -620,9 +662,45 @@ Deletes a stack. The broker records a deletion marker, and each agent that has t
 brokkr stack delete payments
 ```
 
+Without `--wait`, the command returns when the broker deleted the stack. To know when the clusters are clean, add `--wait`:
+
+```bash
+brokkr stack delete payments --wait --timeout 300
+```
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `--wait` | off | Wait until each agent that has the stack reports that it removed the resources. |
+| `--timeout <SECONDS>` | no limit | Stop the wait after this number of seconds. Requires `--wait`. |
+| `--interval <SECONDS>` | `5` | The time between two reads of the reports. Requires `--wait`. |
+
+With `--wait`, the command does these steps:
+
+1. It finds the id of the stack. It uses this id for all the other steps, because a new stack can get the same name after the delete.
+2. It reads the agents that have the stack (`GET /api/v1/stacks/{id}/removal`). The broker does not keep this list after the delete.
+3. It deletes the stack.
+4. It reads the removal reports of the agents again and again (`GET /api/v1/stacks/{id}/removal`). It prints one line when the state of an agent changes, not one line for each read.
+
+An agent that is `INACTIVE` does not remove resources until an admin activates it. An agent that sent no heartbeat for 60 seconds is offline. The command names each of these agents and does not wait for it. At the end, it names the agents that it did not wait for (`Not confirmed on: ...`). An agent of a version before this report never reports: the command names it in the `waiting for:` line, and `--timeout` stops the wait.
+
+If no agent has the stack, the command deletes the stack and exits `0`. If the broker does not have removal reports, the command does not delete the stack and exits `1`.
+
+Exit codes of `brokkr stack delete`:
+
+| Code | Meaning |
+|------|---------|
+| `0` | The stack is deleted. With `--wait`: each agent that the command waited for removed the resources. |
+| `1` | An error, or with `--wait`: an agent reported that it could not remove the resources. The error names the agents. |
+| `124` | With `--timeout`: the wait stopped before each agent reported. The message names the agents that did not report. |
+
 #### `brokkr stack list`
 
 Lists the stacks with their name, id and labels. An admin PAK lists all stacks. A generator PAK lists the stacks of its generator.
+
+| Flag | Meaning |
+|------|---------|
+| `--label <LABEL>` | List only the stacks that have this label. The form is `key:value`. Repeatable: a stack must have each label. |
+| `--output <FORMAT>` | `table` (the default) or `json`. `json` prints one JSON array of the stacks, as the broker gives them. Each stack has its `id`. An empty list prints `[]`. |
 
 ```bash
 brokkr stack list
@@ -632,6 +710,15 @@ brokkr stack list
 NAME      ID                                    LABELS
 payments  c4ba105f-4332-447b-8af5-63f8e69ee89c  env:prod
 ```
+
+To find the stacks of one test run and delete them, give the label of the run and get the ids as JSON:
+
+```bash
+brokkr stack list --label run:abc --output json | jq -r '.[].id' |
+  xargs -n 1 brokkr stack delete
+```
+
+The broker does the filter, so a generator PAK still lists only the stacks of its generator. This is `GET /api/v1/stacks?label=run:abc`.
 
 ### Work orders: `brokkr work-order`
 
@@ -643,6 +730,7 @@ A work order runs one time: an agent applies its YAML and watches it to its end.
 | `brokkr work-order list` | Lists the work orders that wait or run. |
 | `brokkr work-order history` | Lists the work orders that ended, newest first. |
 | `brokkr work-order status <ID>` | Shows the status of one work order, and its result when it has ended. |
+| `brokkr work-order wait <ID>` | Waits until a work order ends. The exit status gives the result. |
 | `brokkr work-order delete <ID>` | Deletes a work order that has not ended. |
 | `brokkr work-order logs <ID>` | Shows the retained pod log lines of a work order. |
 | `brokkr work-order events <ID>` | Shows the retained Kubernetes events of a work order. |
@@ -660,6 +748,9 @@ A work order runs one time: an agent applies its YAML and watches it to its end.
 | `--max-run <SECONDS>` | The longest time the work can run. After this time the agent stops and reports a failure. The Job continues in the cluster. Default: no limit. |
 | `--max-retries <N>` | How many times the broker tries again after a failure. The broker's default is 3. |
 | `--backoff <SECONDS>` | The base of the wait before a new try. The first new try waits 2 times this value. The wait doubles for each new try after that: 4 times, then 8 times. The broker's default is 60. |
+| `--wait` | After the creation, wait until the work order ends, as [`brokkr work-order wait`](#brokkr-work-order-wait) does. The command prints the id first. The exit status gives the result. |
+| `--timeout <SECONDS>` | With `--wait`: the longest time to wait. When this time ends first, the command exits with `124`, and the work order continues. With no value, the wait has no time limit. |
+| `--interval <SECONDS>` | With `--wait`: the time between two requests for the status. The default is 5. |
 
 Give one target at least: `--agent`, `--label` or `--annotation`. An agent that matches one of the targets can claim the work order.
 
@@ -686,6 +777,13 @@ This is `POST /api/v1/work-orders`.
 
 Lists the work orders that wait or run, with their id, type, status, owner and age. An admin PAK lists all of them. A generator PAK lists the work orders of its generator. The owner is the name of a generator, or `admin`.
 
+| Flag | Meaning |
+|------|---------|
+| `--label <LABEL>` | List only the work orders that target this label: a label that you gave to `brokkr work-order create --label`. The form is `key:value`. Repeatable: a work order must have each label. |
+| `--output <FORMAT>` | `table` (the default) or `json`. `json` prints one JSON array of the work orders, as the broker gives them. Each work order has its `id`. An empty list prints `[]`. |
+
+A work order has no labels of its own. The labels of a work order are the labels it targets, as for a stack. Thus a label on a work order also sends it to each agent that has the label. For a test run, give the run label to the agents of the run too.
+
 ```bash
 brokkr work-order list
 ```
@@ -697,6 +795,15 @@ ID                                    TYPE    STATUS   OWNER       AGE
 ```
 
 A work order that ended is not in this list. Use `brokkr work-order history`.
+
+To find the work orders of one test run that wait or run, and delete them:
+
+```bash
+brokkr work-order list --label run:abc --output json | jq -r '.[].id' |
+  xargs -n 1 brokkr work-order delete
+```
+
+This is `GET /api/v1/work-orders?label=run:abc`.
 
 #### `brokkr work-order history`
 
@@ -750,6 +857,51 @@ To see the lines of its pods, run: brokkr work-order logs 7c1f4a52-9d3e-4b8a-a6f
 ```
 
 These are `GET /api/v1/work-orders/{id}` and, for a work order that ended, `GET /api/v1/work-order-log/{id}`.
+
+#### `brokkr work-order wait`
+
+Waits until one work order ends, and exits with its result. Use it in a script or a CI job that must stop until the work order ends. `brokkr work-order create --wait` creates a work order and then waits in the same way.
+
+| Flag | Meaning |
+|------|---------|
+| `--timeout <SECONDS>` | The longest time to wait. When this time ends first, the command exits with `124`, and the work order continues. With no value, the wait has no time limit. |
+| `--interval <SECONDS>` | The time between two requests for the status. The default is 5. The minimum is 1. |
+
+The command asks the broker for the status at each interval. It prints one line when the status, the agent or the try changes. It does not print a line for each request. `PENDING`, `CLAIMED` and `RETRY_PENDING` do not end the wait: a work order can go back to the queue and an agent can claim it again. When the work order ends, the command shows the same text as `brokkr work-order status`.
+
+```bash
+brokkr work-order wait 7c1f4a52-9d3e-4b8a-a6f0-2e5d8c9b1a34 --timeout 7200
+```
+
+```
+waiting for work order 7c1f4a52-9d3e-4b8a-a6f0-2e5d8c9b1a34. The command asks the broker for its status each 5 seconds.
+2026-11-13T10:00:01Z PENDING: no agent has claimed the work order
+2026-11-13T10:00:11Z CLAIMED: agent "prod-1" runs the work order
+2026-11-13T10:42:16Z COMPLETED: the work order ended with success
+work order 7c1f4a52-9d3e-4b8a-a6f0-2e5d8c9b1a34
+type: custom
+owner: admin
+created: 2026-11-13T10:00:00+00:00
+status: COMPLETED at 2026-11-13T10:42:14+00:00. agent "prod-1" ran it. Tries after the first: 0.
+result: success
+message: Applied 1 resource(s). Job(s) default/load-test completed successfully.
+To see the lines of its pods, run: brokkr work-order logs 7c1f4a52-9d3e-4b8a-a6f0-2e5d8c9b1a34
+```
+
+When the broker does not answer, the wait continues. This applies to a connection error and to the answers `408`, `429`, `502`, `503` and `504`, for example while the broker restarts. The command prints one line, then waits longer after each failed request: 2, 4, 8 times the interval, at most 60 seconds. When the broker answers again, the command prints one line and uses the interval again. Each request has its own time limit of 30 seconds, so a wait of many hours does not stop because of the client. The command checks `--timeout` after each request, so the command can end some seconds after the limit.
+
+A claim of an agent ends after the claim timeout of the work order (`--claim-timeout` on create). For a work order that runs for hours, give a claim timeout that is longer than the run.
+
+Exit status:
+
+| Code | Meaning |
+|------|---------|
+| `0` | The work order is `COMPLETED`. |
+| `1` | The work order is `FAILED`. The command prints `error: work order <ID> ended with a failure: <message>` to stderr. Also `1` for each other error: no work order has the id, a refusal of the broker, or a work order that someone deleted before it ended. |
+| `124` | The time limit of `--timeout` ended first. The work order continues to run. The command prints the last status and the command to wait again. |
+| `2` | A usage error, for example `--timeout` on `create` with no `--wait`. |
+
+This is `GET /api/v1/work-orders/{id}` at each interval and, when the work order has ended, `GET /api/v1/work-order-log/{id}`.
 
 #### `brokkr work-order delete`
 

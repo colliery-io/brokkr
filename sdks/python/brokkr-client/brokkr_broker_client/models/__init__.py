@@ -60,6 +60,7 @@ from .new_stack_template import NewStackTemplate
 from .new_template_annotation import NewTemplateAnnotation
 from .new_template_label import NewTemplateLabel
 from .pak_summary import PakSummary
+from .pending_agent import PendingAgent
 from .pending_webhook_delivery import PendingWebhookDelivery
 from .pod_log_history_response import PodLogHistoryResponse
 from .renew_work_order_claim_request import RenewWorkOrderClaimRequest
@@ -69,6 +70,9 @@ from .stack import Stack
 from .stack_annotation import StackAnnotation
 from .stack_health_response import StackHealthResponse
 from .stack_label import StackLabel
+from .stack_removal_report import StackRemovalReport
+from .stack_removal_request import StackRemovalRequest
+from .stack_removal_response import StackRemovalResponse
 from .stack_template import StackTemplate
 from .submit_diagnostic_result import SubmitDiagnosticResult
 from .template_annotation import TemplateAnnotation
@@ -149,6 +153,7 @@ __all__ = (
     "NewTemplateAnnotation",
     "NewTemplateLabel",
     "PakSummary",
+    "PendingAgent",
     "PendingWebhookDelivery",
     "PodLogHistoryResponse",
     "RenewWorkOrderClaimRequest",
@@ -158,6 +163,9 @@ __all__ = (
     "StackAnnotation",
     "StackHealthResponse",
     "StackLabel",
+    "StackRemovalReport",
+    "StackRemovalRequest",
+    "StackRemovalResponse",
     "StackTemplate",
     "SubmitDiagnosticResult",
     "TemplateAnnotation",

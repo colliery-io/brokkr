@@ -87,6 +87,51 @@ async fn stack_status(w: &mut World, generator: String, stack: String) {
     w.brokkr(&pak, &["stack", "status", &stack]).await;
 }
 
+// BROKKR-T-0422: `brokkr stack status --wait`.
+
+#[when(expr = "the generator {string} waits for the stack {string} to be healthy")]
+async fn waits_for_stack(w: &mut World, generator: String, stack: String) {
+    let pak = w.generator(&generator).pak.clone();
+    let stack = w.real(&w.stack(&stack).name);
+    w.brokkr(
+        &pak,
+        &[
+            "stack",
+            "status",
+            &stack,
+            "--wait",
+            "--timeout",
+            "60",
+            "--interval",
+            "1",
+        ],
+    )
+    .await;
+}
+
+#[when(
+    expr = "the generator {string} waits at most {int} seconds for the stack {string} to be healthy"
+)]
+async fn waits_for_stack_at_most(w: &mut World, generator: String, seconds: u64, stack: String) {
+    let pak = w.generator(&generator).pak.clone();
+    let stack = w.real(&w.stack(&stack).name);
+    let seconds = seconds.to_string();
+    w.brokkr(
+        &pak,
+        &[
+            "stack",
+            "status",
+            &stack,
+            "--wait",
+            "--timeout",
+            &seconds,
+            "--interval",
+            "1",
+        ],
+    )
+    .await;
+}
+
 #[when(expr = "the generator {string} reads the events of the stack {string}")]
 async fn stack_events(w: &mut World, generator: String, stack: String) {
     let pak = w.generator(&generator).pak.clone();

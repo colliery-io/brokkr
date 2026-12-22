@@ -14,6 +14,7 @@ def _get_kwargs(
     *,
     status: str | Unset = UNSET,
     work_type: str | Unset = UNSET,
+    label: list[str] | Unset = UNSET,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
@@ -21,6 +22,12 @@ def _get_kwargs(
     params["status"] = status
 
     params["work_type"] = work_type
+
+    json_label: list[str] | Unset = UNSET
+    if not isinstance(label, Unset):
+        json_label = label
+
+    params["label"] = json_label
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -45,6 +52,11 @@ def _parse_response(
             response_200.append(response_200_item)
 
         return response_200
+
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
 
     if response.status_code == 403:
         response_403 = ErrorResponse.from_dict(response.json())
@@ -78,11 +90,13 @@ def sync_detailed(
     client: AuthenticatedClient,
     status: str | Unset = UNSET,
     work_type: str | Unset = UNSET,
+    label: list[str] | Unset = UNSET,
 ) -> Response[ErrorResponse | list[WorkOrder]]:
     """
     Args:
         status (str | Unset):
         work_type (str | Unset):
+        label (list[str] | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -95,6 +109,7 @@ def sync_detailed(
     kwargs = _get_kwargs(
         status=status,
         work_type=work_type,
+        label=label,
     )
 
     response = client.get_httpx_client().request(
@@ -109,11 +124,13 @@ def sync(
     client: AuthenticatedClient,
     status: str | Unset = UNSET,
     work_type: str | Unset = UNSET,
+    label: list[str] | Unset = UNSET,
 ) -> ErrorResponse | list[WorkOrder] | None:
     """
     Args:
         status (str | Unset):
         work_type (str | Unset):
+        label (list[str] | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -127,6 +144,7 @@ def sync(
         client=client,
         status=status,
         work_type=work_type,
+        label=label,
     ).parsed
 
 
@@ -135,11 +153,13 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
     status: str | Unset = UNSET,
     work_type: str | Unset = UNSET,
+    label: list[str] | Unset = UNSET,
 ) -> Response[ErrorResponse | list[WorkOrder]]:
     """
     Args:
         status (str | Unset):
         work_type (str | Unset):
+        label (list[str] | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -152,6 +172,7 @@ async def asyncio_detailed(
     kwargs = _get_kwargs(
         status=status,
         work_type=work_type,
+        label=label,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -164,11 +185,13 @@ async def asyncio(
     client: AuthenticatedClient,
     status: str | Unset = UNSET,
     work_type: str | Unset = UNSET,
+    label: list[str] | Unset = UNSET,
 ) -> ErrorResponse | list[WorkOrder] | None:
     """
     Args:
         status (str | Unset):
         work_type (str | Unset):
+        label (list[str] | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -183,5 +206,6 @@ async def asyncio(
             client=client,
             status=status,
             work_type=work_type,
+            label=label,
         )
     ).parsed

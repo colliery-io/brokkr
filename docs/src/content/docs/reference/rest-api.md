@@ -34,7 +34,7 @@ Stacks are collections of Kubernetes resources managed as a unit.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/stacks` | List all stacks (admin: all, `?pak_id=` scopes to one generator; generator: own only) |
+| GET | `/stacks` | List all stacks (admin: all, `?pak_id=` scopes to one generator; generator: own only). `?label=` lists only the stacks that have the label; repeat it for more labels (each must match) |
 | POST | `/stacks` | Create a new stack |
 | GET | `/stacks/:id` | Get stack by ID |
 | PUT | `/stacks/:id` | Update a stack |
@@ -48,9 +48,10 @@ Stacks are collections of Kubernetes resources managed as a unit.
 | GET | `/stacks/:id/deployment-objects` | List deployment objects |
 | POST | `/stacks/:id/deployment-objects` | Create deployment object (`application/json` envelope, or raw `application/yaml` body with `?deletion_marker=`) |
 | POST | `/stacks/:id/deployment-objects/from-template` | Instantiate template |
-| GET | `/stacks/:id/health` | Aggregated stack health (computed on read) |
+| GET | `/stacks/:id/health` | Aggregated stack health (computed on read), with the agents that have not reported on the latest revision (`pending_agents`) |
 | GET | `/stacks/:id/events` | Retained Kubernetes events (6h window; `since`, `limit`) |
 | GET | `/stacks/:id/logs` | Retained pod log lines (6h window; `since`, `limit`) |
+| GET | `/stacks/:id/removal` | Before the delete: the agents that serve the stack. After the delete: the newest removal report of each agent. Works for a deleted stack. |
 
 #### Agents
 Agents run in Kubernetes clusters and apply deployment objects.
@@ -71,6 +72,7 @@ Agents run in Kubernetes clusters and apply deployment objects.
 | POST | `/agents/:id/annotations` | Add annotation to agent |
 | DELETE | `/agents/:id/annotations/:key` | Remove annotation from agent |
 | GET | `/agents/:id/stacks` | List agent's associated stacks |
+| POST | `/agents/:id/stacks/:stack_id/removal` | The agent reports that it removed the resources of a deleted stack (`SUCCESS` or `FAILURE`). `409` if the stack is not deleted. |
 | GET | `/agents/:id/targets` | List agent's stack targets |
 | POST | `/agents/:id/targets` | Add stack target (requires registration with the stack's generator) |
 | DELETE | `/agents/:id/targets/:stack_id` | Remove stack target (requires registration with the stack's generator) |
@@ -158,7 +160,7 @@ Transient operations like container builds routed to agents.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/work-orders` | List all work orders |
+| GET | `/work-orders` | List the work orders that wait or run (admin: all; generator: own only). `?status=` and `?work_type=` filter; `?label=` lists only the work orders that target the label; repeat it for more labels (each must match) |
 | POST | `/work-orders` | Create a new work order |
 | GET | `/work-orders/:id` | Get work order by ID |
 | DELETE | `/work-orders/:id` | Cancel a work order |

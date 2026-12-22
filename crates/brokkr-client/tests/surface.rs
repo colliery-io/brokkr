@@ -42,6 +42,10 @@ fn client_exposes_baseline_operations() {
     let _ = c.update_health_status();
     let _ = c.list_webhooks();
     let _ = c.get_pending_agent_webhooks();
+    // The removal of a deleted stack: the agent reports it, `brokkr stack
+    // delete --wait` reads it (BROKKR-T-0425).
+    let _ = c.report_stack_removal();
+    let _ = c.get_stack_removal();
 }
 
 #[test]

@@ -17,10 +17,13 @@ use crate::api::v1::fleet::{AgentFleetStatusResponse, FleetAgentRecord};
 use crate::api::v1::generators::CreateGeneratorResponse;
 use crate::api::v1::health::{
     DeploymentHealthResponse, DeploymentObjectHealthSummary, DeploymentObjectHealthUpdate,
-    HealthStatusUpdate, StackHealthResponse,
+    HealthStatusUpdate, PendingAgent, StackHealthResponse,
 };
 use crate::api::v1::middleware::AuthResponse;
 use crate::api::v1::paks::PakSummary;
+use crate::api::v1::stack_removal::{
+    StackRemovalReport, StackRemovalRequest, StackRemovalResponse,
+};
 use crate::api::v1::stacks::{
     CreateDeploymentObjectRequest, K8sEventHistoryResponse, PodLogHistoryResponse, RetentionInfo,
     TemplateInstantiationRequest,
@@ -38,7 +41,7 @@ use crate::api::v1::work_orders::{
 };
 use crate::api::v1::{
     admin, agent_events, agents, auth, deployment_objects, diagnostics, fleet, generators, health,
-    paks, stacks, templates, webhooks, work_orders,
+    paks, stack_removal, stacks, templates, webhooks, work_orders,
 };
 use crate::dal::DAL;
 use axum::{Router, response::Json, routing::get};
@@ -130,6 +133,8 @@ use utoipa_swagger_ui::SwaggerUi;
         stacks::remove_annotation,
         stacks::list_telemetry_events,
         stacks::list_telemetry_logs,
+        stack_removal::report_stack_removal,
+        stack_removal::get_stack_removal,
         templates::list_templates,
         templates::create_template,
         templates::get_template,
@@ -229,6 +234,10 @@ use utoipa_swagger_ui::SwaggerUi;
             DeploymentObjectHealthUpdate,
             DeploymentHealthResponse,
             StackHealthResponse,
+            PendingAgent,
+            StackRemovalRequest,
+            StackRemovalReport,
+            StackRemovalResponse,
             DeploymentObjectHealthSummary,
             DiagnosticRequest,
             DiagnosticResult,

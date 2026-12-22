@@ -768,3 +768,56 @@ fn test_agents_serving_needs_registration_for_a_label() {
         vec![agent.id]
     );
 }
+
+#[test]
+fn test_list_labeled_needs_each_label_and_keeps_the_generator() {
+    // BROKKR-T-0426: the DAL of `GET /stacks?label=`.
+    let fixture = TestFixture::new();
+    let gen_a = fixture.create_test_generator("T0426 A".to_string(), None, "a".to_string());
+    let gen_b = fixture.create_test_generator("T0426 B".to_string(), None, "b".to_string());
+    let a_both = fixture.create_test_stack("a-both".to_string(), None, gen_a.id);
+    fixture.create_test_stack_label(a_both.id, "run:x".to_string());
+    fixture.create_test_stack_label(a_both.id, "env:ci".to_string());
+    let a_one = fixture.create_test_stack("a-one".to_string(), None, gen_a.id);
+    fixture.create_test_stack_label(a_one.id, "run:x".to_string());
+    let b_both = fixture.create_test_stack("b-both".to_string(), None, gen_b.id);
+    fixture.create_test_stack_label(b_both.id, "run:x".to_string());
+    fixture.create_test_stack_label(b_both.id, "env:ci".to_string());
+
+    let ids = |stacks: Vec<brokkr_models::models::stacks::Stack>| {
+        let mut ids: Vec<Uuid> = stacks.into_iter().map(|s| s.id).collect();
+        ids.sort();
+        ids
+    };
+    let sorted = |mut v: Vec<Uuid>| {
+        v.sort();
+        v
+    };
+    let both = vec!["run:x".to_string(), "env:ci".to_string()];
+    let dal = fixture.dal.stacks();
+
+    assert_eq!(
+        ids(dal.list_labeled(None, &both).unwrap()),
+        sorted(vec![a_both.id, b_both.id])
+    );
+    assert_eq!(
+        ids(dal.list_labeled(Some(gen_a.id), &both).unwrap()),
+        vec![a_both.id]
+    );
+    assert_eq!(
+        ids(dal
+            .list_labeled(Some(gen_a.id), &["run:x".to_string()])
+            .unwrap()),
+        sorted(vec![a_both.id, a_one.id])
+    );
+    // No labels: the same rows as list_for_generator.
+    assert_eq!(
+        ids(dal.list_labeled(Some(gen_b.id), &[]).unwrap()),
+        ids(dal.list_for_generator(gen_b.id).unwrap())
+    );
+    assert!(
+        dal.list_labeled(None, &["run:none".to_string()])
+            .unwrap()
+            .is_empty()
+    );
+}

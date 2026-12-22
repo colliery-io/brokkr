@@ -114,6 +114,39 @@ To see the lines of its pods, run: brokkr work-order logs <work-order-1>
 
 `brokkr work-order list` shows the work orders that wait or run. A work order that ended is not in this list.
 
+### Wait until the work order ends
+
+In a script or a CI job, use `brokkr work-order wait`. The command stops until the work order ends, and its exit status gives the result:
+
+```bash
+brokkr work-order wait <work-order-1> --timeout 3600
+```
+
+The command prints one line each time the status changes, then the text of `brokkr work-order status`. This output is an example. It is not from the run of this page:
+
+```
+waiting for work order <work-order-1>. The command asks the broker for its status each 5 seconds.
+2026-11-14T16:17:41Z PENDING: no agent has claimed the work order
+2026-11-14T16:17:51Z CLAIMED: agent "prod-1" runs the work order
+2026-11-14T16:18:16Z COMPLETED: the work order ended with success
+work order <work-order-1>
+...
+```
+
+| Exit status | Meaning |
+|-------------|---------|
+| `0` | The work order is `COMPLETED`. |
+| `1` | The work order is `FAILED`, or an error occurred. The error gives the message of the result. |
+| `124` | The time of `--timeout` ended first. The work order continues to run. To wait again, run the same command. |
+
+To create the work order and wait in one command, add `--wait` to `create`. The command prints the id of the work order first:
+
+```bash
+brokkr work-order create -f migrate-job.yaml --agent prod-1 --wait --timeout 3600
+```
+
+The wait continues while the work order goes back to the queue (`PENDING`), waits for a new try (`RETRY_PENDING`), or while the broker does not answer for a short time. For a Job that runs for hours, also give a `--claim-timeout` that is longer than the Job (see [Set the time limits](#set-the-time-limits)). For each flag, see the [CLI reference](../../reference/cli/#brokkr-work-order-wait).
+
 ## Step 4: Read the logs and the events of the Job
 
 The agent sends the log lines of the pods of the Job, and the Kubernetes events about the Job and its pods. You do not need an annotation on the pod.

@@ -41,7 +41,8 @@ use crate::types::{
     CreateAgentResponse, CreateDeploymentObjectRequest, CreateGeneratorResponse,
     CreateWorkOrderRequest, DeploymentObject, ErrorResponse, Generator, K8sEventHistoryResponse,
     NewAgentLabel, NewAgentTarget, NewGenerator, NewStack, PodLogHistoryResponse, Stack,
-    StackHealthResponse, WorkOrder, WorkOrderLog, WorkOrderTargeting, WsConnectionsResponse,
+    StackHealthResponse, StackRemovalRequest, StackRemovalResponse, WorkOrder, WorkOrderLog,
+    WorkOrderTargeting, WsConnectionsResponse,
 };
 use chrono::{DateTime, Utc};
 use std::path::Path;
@@ -735,6 +736,44 @@ impl BrokkrClient {
             .into_inner())
     }
 
+    /// The removal of a stack (BROKKR-T-0425): before the delete, the agents
+    /// that serve it; after the delete, the newest removal report of each
+    /// agent. Works for a deleted stack, so give the id. An admin, or the
+    /// generator that owns the stack.
+    pub async fn stack_removal(&self, stack_id: Uuid) -> Result<StackRemovalResponse, BrokkrError> {
+        Ok(self
+            .inner
+            .get_stack_removal()
+            .id(stack_id)
+            .send()
+            .await?
+            .into_inner())
+    }
+
+    /// An agent reports that it removed the resources of a deleted stack, or
+    /// that it failed to (BROKKR-T-0425). `succeeded` false records a
+    /// FAILURE with `message`. The agent itself, or an admin.
+    pub async fn report_stack_removal(
+        &self,
+        agent_id: Uuid,
+        stack_id: Uuid,
+        succeeded: bool,
+        message: Option<String>,
+    ) -> Result<(), BrokkrError> {
+        let status = if succeeded { "SUCCESS" } else { "FAILURE" };
+        self.inner
+            .report_stack_removal()
+            .id(agent_id)
+            .stack_id(stack_id)
+            .body(StackRemovalRequest {
+                status: status.to_string(),
+                message,
+            })
+            .send()
+            .await?;
+        Ok(())
+    }
+
     /// The deployment objects of a stack, newest first: an admin, or the
     /// generator that owns the stack.
     pub async fn list_deployment_objects(
@@ -853,6 +892,17 @@ impl BrokkrClient {
     /// sees its own.
     pub async fn list_stacks(&self) -> Result<Vec<Stack>, BrokkrError> {
         Ok(self.inner.list_stacks().send().await?.into_inner())
+    }
+
+    /// The stacks this PAK can see that have each of `labels`. The broker
+    /// filters, so a generator still sees only its own stacks. With no
+    /// labels, the same as [`Self::list_stacks`] (BROKKR-T-0426).
+    pub async fn list_stacks_labeled(&self, labels: &[String]) -> Result<Vec<Stack>, BrokkrError> {
+        let mut request = self.inner.list_stacks();
+        if !labels.is_empty() {
+            request = request.label(labels.to_vec());
+        }
+        Ok(request.send().await?.into_inner())
     }
 
     /// Find one agent by id or by name. An id is matched first. A name that
@@ -1091,6 +1141,20 @@ impl BrokkrClient {
     /// not in this list: read it with [`Self::get_work_order`].
     pub async fn list_work_orders(&self) -> Result<Vec<WorkOrder>, BrokkrError> {
         Ok(self.inner.list_work_orders().send().await?.into_inner())
+    }
+
+    /// The work orders of [`Self::list_work_orders`] that target each of
+    /// `labels`. The broker filters, so a generator still sees only its own.
+    /// With no labels, the same as [`Self::list_work_orders`] (BROKKR-T-0426).
+    pub async fn list_work_orders_labeled(
+        &self,
+        labels: &[String],
+    ) -> Result<Vec<WorkOrder>, BrokkrError> {
+        let mut request = self.inner.list_work_orders();
+        if !labels.is_empty() {
+            request = request.label(labels.to_vec());
+        }
+        Ok(request.send().await?.into_inner())
     }
 
     /// One work order: its owner, or an admin. For an ended work order the

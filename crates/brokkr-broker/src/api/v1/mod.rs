@@ -20,9 +20,11 @@ pub mod error;
 pub mod fleet;
 pub mod generators;
 pub mod health;
+pub mod label_filter;
 pub mod middleware;
 pub mod openapi;
 pub mod paks;
+pub mod stack_removal;
 pub mod stacks;
 pub mod templates;
 pub mod webhooks;
@@ -59,6 +61,7 @@ pub fn routes(
         .merge(health::routes())
         .merge(paks::routes())
         .merge(stacks::routes())
+        .merge(stack_removal::routes())
         .merge(templates::routes())
         .merge(webhooks::routes())
         .merge(work_orders::routes())

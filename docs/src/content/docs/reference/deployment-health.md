@@ -99,6 +99,28 @@ GET /api/v1/stacks/{id}/health               # aggregated health for a stack
 PATCH /api/v1/agents/{id}/health-status      # agent-side reporting endpoint
 ```
 
+### Pending agents
+
+`GET /api/v1/stacks/{id}/health` also returns `pending_agents`: each agent that has the stack (by target, label or annotation) and has no report on the stack's latest revision. Each entry has `agent_id`, `name` and `status` (`ACTIVE` or `INACTIVE`). Only agents registered with the stack's generator are named. A client that waits for the stack to be healthy, such as `brokkr stack status --wait`, waits for these agents too. An older broker does not send the field.
+
+```json
+{
+  "stack_id": "a1b2c3d4-...",
+  "overall_status": "healthy",
+  "deployment_objects": [
+    {
+      "id": "d1a2b3c4-...",
+      "status": "healthy",
+      "healthy_agents": 1,
+      "degraded_agents": 0,
+      "failing_agents": 0,
+      "agents": [{ "agent_id": "6b1f...", "status": "healthy", "checked_at": "2026-11-07T15:00:30Z" }]
+    }
+  ],
+  "pending_agents": [{ "agent_id": "7c2a...", "name": "prod-2", "status": "ACTIVE" }]
+}
+```
+
 ### Current records
 
 The stack endpoint and the fleet counts (`health_failing`, `health_degraded`) use current records only. A record is current while the agent serves its deployment object: the latest object of a stack that is not deleted and that the agent has by target, label or annotation. An agent reports on those objects only.

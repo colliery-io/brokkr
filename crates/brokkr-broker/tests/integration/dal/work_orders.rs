@@ -109,7 +109,7 @@ fn test_list_filtered_by_status() {
     let pending_orders = fixture
         .dal
         .work_orders()
-        .list_filtered(Some(WORK_ORDER_STATUS_PENDING), None)
+        .list_filtered(Some(WORK_ORDER_STATUS_PENDING), None, &[])
         .expect("Failed to list filtered work orders");
 
     assert_eq!(pending_orders.len(), 1);
@@ -118,7 +118,7 @@ fn test_list_filtered_by_status() {
     let claimed_orders = fixture
         .dal
         .work_orders()
-        .list_filtered(Some(WORK_ORDER_STATUS_CLAIMED), None)
+        .list_filtered(Some(WORK_ORDER_STATUS_CLAIMED), None, &[])
         .expect("Failed to list filtered work orders");
 
     assert_eq!(claimed_orders.len(), 1);
@@ -136,7 +136,7 @@ fn test_list_filtered_by_work_type() {
     let build_orders = fixture
         .dal
         .work_orders()
-        .list_filtered(None, Some(WORK_TYPE_BUILD))
+        .list_filtered(None, Some(WORK_TYPE_BUILD), &[])
         .expect("Failed to list filtered work orders");
 
     assert_eq!(build_orders.len(), 2);
@@ -1989,4 +1989,38 @@ fn test_max_run_seconds_is_stored() {
         .create(&new_wo)
         .expect("create work order");
     assert_eq!(work_order.max_run_seconds, Some(7200));
+}
+
+#[test]
+fn test_list_filtered_and_owned_by_labels() {
+    // BROKKR-T-0426: the target labels of a work order filter the list (AND).
+    let fixture = TestFixture::new();
+    let both = fixture.create_test_work_order(WORK_TYPE_BUILD, "both");
+    fixture.create_test_work_order_label(both.id, "run:x");
+    fixture.create_test_work_order_label(both.id, "env:ci");
+    let one = fixture.create_test_work_order(WORK_TYPE_BUILD, "one");
+    fixture.create_test_work_order_label(one.id, "run:x");
+    let _none = fixture.create_test_work_order(WORK_TYPE_BUILD, "none");
+
+    let dal = fixture.dal.work_orders();
+    let both_labels = vec!["run:x".to_string(), "env:ci".to_string()];
+
+    let listed = dal.list_filtered(None, None, &both_labels).unwrap();
+    assert_eq!(
+        listed.iter().map(|w| w.id).collect::<Vec<_>>(),
+        vec![both.id]
+    );
+    let listed = dal
+        .list_filtered(None, None, &["run:x".to_string()])
+        .unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(dal.list_filtered(None, None, &[]).unwrap().len(), 3);
+
+    // These work orders have no owner, so a generator lists none of them.
+    let generator = fixture.create_test_generator("T0426".to_string(), None, "h".to_string());
+    assert!(
+        dal.list_owned(generator.id, None, None, &["run:x".to_string()])
+            .unwrap()
+            .is_empty()
+    );
 }
