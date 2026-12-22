@@ -619,16 +619,20 @@ pub fn status_report(
 // at the latest revision only when it has a `healthy` record on that object.
 // A healthy record on an older revision does not count.
 //
-// The agents of the stack are the agents that reported on any of its
-// revisions: a generator PAK cannot read the targets of an agent, so the CLI
-// cannot know an agent that never reported.
+// The broker's stack health returns only the records of the pairs that are
+// served now: an agent that has the stack, on its latest revision
+// (`DeploymentHealthDAL::list_by_stack` keeps `served_pairs`). So after a new
+// revision, an agent drops out of the answer until it reports the new one.
+// The wait keeps each agent that it saw: an agent that drops out is `pending`.
+// A generator PAK cannot read the targets of an agent, so the CLI cannot know
+// an agent that has not reported on the latest revision since the wait began.
 // ---------------------------------------------------------------------------
 
 /// The exit code when the wait times out, as `timeout(1)` uses.
 pub const EXIT_TIMED_OUT: u8 = 124;
 
 /// How long after a revision is submitted the wait accepts that no agent has
-/// reported on the stack. The agent reports health each 60 seconds by
+/// reported on it. The agent reports health each 60 seconds by
 /// default (`deployment_health_interval`), so this is two reports.
 pub const NO_AGENT_GRACE_SECS: i64 = 120;
 
@@ -644,8 +648,8 @@ pub struct WaitSnapshot {
     pub deletion: bool,
     /// Seconds since the latest revision was submitted.
     pub revision_age_secs: i64,
-    /// Each agent that reported on any revision, by name, with its status at
-    /// the latest revision, or `pending` when it has no report on it.
+    /// Each agent with a report, by name, with its status at the latest
+    /// revision, or `pending` when its report is on an older revision.
     pub agents: std::collections::BTreeMap<String, String>,
 }
 
@@ -723,8 +727,8 @@ pub fn wait_verdict(stack: &str, s: &WaitSnapshot, grace_secs: i64) -> WaitVerdi
     if s.agents.is_empty() {
         if s.revision_age_secs >= grace_secs {
             return WaitVerdict::Failed(format!(
-                "no agent has stack \"{stack}\": no agent reported on it in {} seconds after \
-                 revision {revision}. Target an agent or match a label",
+                "no agent has stack \"{stack}\": no agent reported on revision {revision} in {} \
+                 seconds. Target an agent or match a label",
                 s.revision_age_secs
             ));
         }
@@ -760,7 +764,7 @@ pub fn wait_change_lines(prev: Option<&WaitSnapshot>, cur: &WaitSnapshot) -> Vec
         lines.push(format!("latest revision: sequence {revision}"));
     }
     if cur.agents.is_empty() && prev.is_none_or(|p| !p.agents.is_empty()) {
-        lines.push("no agent has reported on the stack yet".to_string());
+        lines.push(format!("no agent has reported on revision {revision} yet"));
     }
     for (name, state) in &cur.agents {
         if prev.and_then(|p| p.agents.get(name)) == Some(state) {
@@ -786,7 +790,7 @@ fn not_healthy(s: &WaitSnapshot) -> String {
         .map(|(name, state)| format!("{name} ({state})"))
         .collect();
     if s.agents.is_empty() {
-        "No agent has reported on the stack.".to_string()
+        "No agent has reported on the latest revision.".to_string()
     } else {
         format!("Not healthy: {}.", rest.join(", "))
     }
@@ -809,7 +813,16 @@ where
     let start = tokio::time::Instant::now();
     let mut prev: Option<WaitSnapshot> = None;
     loop {
-        let snap = read().await?;
+        let mut snap = read().await?;
+        // The broker drops an agent from the answer when a new revision comes
+        // and the agent has not reported on it yet: keep it, as pending.
+        if let Some(p) = &prev {
+            for name in p.agents.keys() {
+                snap.agents
+                    .entry(name.clone())
+                    .or_insert_with(|| PENDING.to_string());
+            }
+        }
         for line in wait_change_lines(prev.as_ref(), &snap) {
             print(&line);
         }
@@ -1180,7 +1193,7 @@ mod tests {
             wait_change_lines(None, &first),
             vec![
                 "latest revision: sequence 1",
-                "no agent has reported on the stack yet"
+                "no agent has reported on revision 1 yet"
             ]
         );
         // The same state again prints nothing.
@@ -1306,6 +1319,44 @@ mod tests {
             "{outcome:?}"
         );
         assert_eq!(start.elapsed(), std::time::Duration::from_secs(5));
+    }
+
+    // The broker answers only the records of the latest revision. After a
+    // new revision, an agent that was healthy drops out of the answer: the
+    // wait keeps it as pending, and does not end healthy on another agent.
+    #[tokio::test(start_paused = true)]
+    async fn an_agent_that_drops_out_after_a_new_revision_stays_pending() {
+        let mut lines = Vec::new();
+        let outcome = wait_for_stack(
+            "payments",
+            reader(vec![
+                snap(1, &[("prod-1", "healthy"), ("prod-2", "unknown")]),
+                snap(2, &[("prod-2", "healthy")]),
+                snap(2, &[("prod-1", "healthy"), ("prod-2", "healthy")]),
+            ]),
+            std::time::Duration::from_secs(5),
+            None,
+            120,
+            |l| lines.push(l.to_string()),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(&outcome, WaitOutcome::Healthy(m) if m.contains("revision 2")),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            lines,
+            vec![
+                "latest revision: sequence 1",
+                "agent \"prod-1\": healthy at revision 1",
+                "agent \"prod-2\": unknown at revision 1",
+                "latest revision: sequence 2",
+                "agent \"prod-1\": no report on revision 2 yet",
+                "agent \"prod-2\": healthy at revision 2",
+                "agent \"prod-1\": healthy at revision 2",
+            ]
+        );
     }
 
     #[tokio::test(start_paused = true)]

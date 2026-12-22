@@ -626,9 +626,10 @@ stack "payments" is healthy at revision 8 on each agent: prod-1
 The rules:
 
 - The latest revision is the newest deployment object of the stack. An agent is healthy only when its report on the latest revision is `healthy`. A healthy report on an older revision does not count, so a wait after a new `brokkr apply` waits for the new revision.
-- The agents that have the stack are the agents that reported on one of its revisions. The broker does not tell a generator which agents must get a stack, so an agent that never reported is not in the wait.
+- The broker's stack health holds only the reports on the latest revision. After a new revision, an agent is not in the answer until it reports the new revision. The command keeps each agent that it saw during the wait: such an agent is `pending` until it reports again.
+- The broker does not tell a generator which agents must get a stack. So the command does not know an agent that has not reported on the latest revision since the wait started. With more than one agent, the wait can end when the agents that reported are healthy.
 - When an agent reports the latest revision `degraded` or `failing`, the command stops at once. It does not wait for the timeout.
-- When no agent has reported on the stack, the command waits for 120 seconds after the latest revision was submitted. The agent reports health each 60 seconds by default. After that time, the command stops: no agent has the stack.
+- When no agent has reported on the latest revision, the command waits for 120 seconds after the latest revision was submitted. The agent reports health each 60 seconds by default. After that time, the command stops: no agent has the stack.
 - An agent reports `unknown` for a stack with no pods. Such a stack does not become healthy, and the wait ends at the timeout.
 - When the latest revision is a deletion marker or the stack has no revision, the command stops at once.
 

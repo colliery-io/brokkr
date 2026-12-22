@@ -34,11 +34,16 @@ Feature: Stack lifecycle
     When the generator "team-robin" waits for the stack "payments" to be healthy
     Then the wait says the stack is healthy on the agent "prod-1"
 
+  # The stack health holds only the reports on the latest revision, so the
+  # healthy report on revision 1 is not in the answer after revision 2.
   Scenario: The wait does not count a healthy report on an older revision
     Given the agent "prod-1" has reported the stack "payments" as healthy
     And the generator "team-robin" has applied a changed folder as the stack "payments"
     When the generator "team-robin" waits at most 3 seconds for the stack "payments" to be healthy
-    Then the wait times out and names the agent "prod-1" as pending
+    Then the wait times out with no report on the latest revision
+    When the agent "prod-1" reports the stack "payments" as healthy
+    And the generator "team-robin" waits for the stack "payments" to be healthy
+    Then the wait says the stack is healthy on the agent "prod-1"
 
   Scenario: The wait stops at once when the agent reports the latest revision failing
     Given the agent "prod-1" has reported the stack "payments" as failing
@@ -47,7 +52,7 @@ Feature: Stack lifecycle
 
   Scenario: The wait for a stack that no agent reported on times out
     When the generator "team-robin" waits at most 3 seconds for the stack "payments" to be healthy
-    Then the wait times out with no agent
+    Then the wait times out with no report on the latest revision
 
   Scenario: A deleted stack leaves no failing and no degraded record
     Given the generator "team-robin" has applied a folder as the stack "ledger"

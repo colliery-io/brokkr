@@ -415,13 +415,6 @@ async fn wait_says_healthy(w: &mut World, agent: String) {
     w.expect_output(&format!("on each agent: {agent}"));
 }
 
-#[then(expr = "the wait times out and names the agent {string} as {word}")]
-async fn wait_times_out(w: &mut World, agent: String, state: String) {
-    let agent = w.agent(&agent).name.clone();
-    w.expect_error("timed out after");
-    w.expect_error(&format!("{agent} ({state})"));
-}
-
 #[then(expr = "the wait stops at once and names the agent {string} as {word}")]
 async fn wait_stops_at_once(w: &mut World, agent: String, state: String) {
     let agent = w.agent(&agent).name.clone();
@@ -435,10 +428,10 @@ async fn wait_stops_at_once(w: &mut World, agent: String, state: String) {
     );
 }
 
-#[then("the wait times out with no agent")]
-async fn wait_times_out_with_no_agent(w: &mut World) {
+#[then("the wait times out with no report on the latest revision")]
+async fn wait_times_out_with_no_report(w: &mut World) {
     w.expect_error("timed out after");
-    w.expect_error("No agent has reported on the stack.");
+    w.expect_error("No agent has reported on the latest revision.");
 }
 
 #[then(expr = "the list shows the agent {string} with the label {string}")]
