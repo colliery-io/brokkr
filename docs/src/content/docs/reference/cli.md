@@ -463,7 +463,7 @@ Every command that adds something is safe to run again. If the label or the targ
 | `brokkr stack status <STACK>` | admin or owning generator | The latest revision, the agents that have the stack with their health, and the stack's health. |
 | `brokkr stack events <STACK> [--limit N]` | admin or owning generator | The retained Kubernetes events of the stack. |
 | `brokkr stack logs <STACK> [--limit N]` | admin or owning generator | The retained pod log lines of the stack. |
-| `brokkr stack delete <STACK>` | admin or owning generator | Deletes the stack; each agent that has it removes its resources on its next poll. |
+| `brokkr stack delete <STACK> [--wait] [--timeout S] [--interval S]` | admin or owning generator | Deletes the stack; each agent that has it removes its resources on its next poll. With `--wait`, waits for the report of each agent. |
 
 #### `brokkr agent create`
 
@@ -619,6 +619,37 @@ Deletes a stack. The broker records a deletion marker, and each agent that has t
 ```bash
 brokkr stack delete payments
 ```
+
+Without `--wait`, the command returns when the broker deleted the stack. To know when the clusters are clean, add `--wait`:
+
+```bash
+brokkr stack delete payments --wait --timeout 300
+```
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `--wait` | off | Wait until each agent that has the stack reports that it removed the resources. |
+| `--timeout <SECONDS>` | no limit | Stop the wait after this number of seconds. Requires `--wait`. |
+| `--interval <SECONDS>` | `5` | The time between two reads of the reports. Requires `--wait`. |
+
+With `--wait`, the command does these steps:
+
+1. It finds the id of the stack. It uses this id for all the other steps, because a new stack can get the same name after the delete.
+2. It reads the agents that have the stack (`GET /api/v1/stacks/{id}/removal`). The broker does not keep this list after the delete.
+3. It deletes the stack.
+4. It reads the removal reports of the agents again and again (`GET /api/v1/stacks/{id}/removal`). It prints one line when the state of an agent changes, not one line for each read.
+
+An agent that is `INACTIVE` does not remove resources until an admin activates it. An agent that sent no heartbeat for 60 seconds is offline. The command names each of these agents and does not wait for it. At the end, it names the agents that it did not wait for (`Not confirmed on: ...`). An agent of a version before this report never reports: the command names it in the `waiting for:` line, and `--timeout` stops the wait.
+
+If no agent has the stack, the command deletes the stack and exits `0`. If the broker does not have removal reports, the command does not delete the stack and exits `1`.
+
+Exit codes of `brokkr stack delete`:
+
+| Code | Meaning |
+|------|---------|
+| `0` | The stack is deleted. With `--wait`: each agent that the command waited for removed the resources. |
+| `1` | An error, or with `--wait`: an agent reported that it could not remove the resources. The error names the agents. |
+| `124` | With `--timeout`: the wait stopped before each agent reported. The message names the agents that did not report. |
 
 #### `brokkr stack list`
 

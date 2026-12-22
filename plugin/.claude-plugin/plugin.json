@@ -1,0 +1,12 @@
+{
+  "name": "brokkr",
+  "version": "0.12.1",
+  "description": "Skills for Brokkr, the environment-aware control plane that distributes Kubernetes objects to many clusters.",
+  "author": {
+    "name": "colliery-io"
+  },
+  "homepage": "https://colliery-io.github.io/brokkr/",
+  "repository": "https://github.com/colliery-io/brokkr",
+  "license": "Elastic-2.0",
+  "keywords": ["brokkr", "kubernetes", "multi-cluster", "control-plane"]
+}

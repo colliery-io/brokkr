@@ -187,6 +187,22 @@ impl DeploymentObjectsDAL<'_> {
         Ok(rows)
     }
 
+    /// The newest deletion marker of a stack, deleted or not (BROKKR-T-0425).
+    /// The soft delete of a stack writes one; the agents' removal reports are
+    /// recorded on it, so they stay readable after the delete.
+    pub fn get_deletion_marker(
+        &self,
+        stack_id: Uuid,
+    ) -> Result<Option<DeploymentObject>, diesel::result::Error> {
+        let conn = &mut self.dal.conn()?;
+        deployment_objects::table
+            .filter(deployment_objects::stack_id.eq(stack_id))
+            .filter(deployment_objects::is_deletion_marker.eq(true))
+            .order(deployment_objects::sequence_id.desc())
+            .first(conn)
+            .optional()
+    }
+
     /// Retrieves the latest non-deleted deployment object for a specific stack.
     ///
     /// # Arguments

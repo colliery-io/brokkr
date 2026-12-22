@@ -14,6 +14,8 @@
 use brokkr_client::{AGENT_ACTIVE, AGENT_INACTIVE, BrokkrClient};
 use clap::{Args, Subcommand, ValueEnum};
 
+mod stack_delete;
+
 /// The longest label the broker accepts.
 const LABEL_MAX: usize = 64;
 
@@ -103,8 +105,11 @@ pub enum StackCommand {
     /// Delete a stack.
     ///
     /// Each agent that has the stack removes its resources on its next poll.
+    /// With --wait, the command waits until each agent reports that it
+    /// removed the resources. Exit status: 0 when each agent removed them, 1
+    /// when an agent failed or on an error, 124 when --timeout ends the wait.
     /// Requires an admin PAK or the PAK of the generator that owns the stack.
-    Delete(StackRef),
+    Delete(stack_delete::StackDeleteArgs),
 }
 
 #[derive(Debug, Args)]
@@ -527,16 +532,7 @@ pub async fn stack(client: &BrokkrClient, command: StackCommand) -> Result<(), S
                 );
             }
         }
-        StackCommand::Delete(args) => {
-            let stack = client
-                .delete_stack(&args.stack)
-                .await
-                .map_err(|e| e.to_string())?;
-            println!(
-                "deleted stack \"{}\" ({}). Each agent that has it removes its resources on its next poll.",
-                stack.name, stack.id
-            );
-        }
+        StackCommand::Delete(args) => stack_delete::delete(client, args).await?,
     }
     Ok(())
 }

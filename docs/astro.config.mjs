@@ -99,6 +99,7 @@ export default defineConfig({
 						page('how-to/troubleshoot-reconciliation', 'Troubleshooting Reconciliation'),
 						page('how-to/audit-logs', 'Querying Audit Logs'),
 						page('how-to/webhooks', 'Configuring Webhooks'),
+						page('how-to/claude-code-plugin', 'Install the Claude Code Plugin'),
 						{
 							label: 'Using the SDKs',
 							items: [
