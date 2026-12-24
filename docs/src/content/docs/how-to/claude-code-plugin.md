@@ -61,3 +61,4 @@ claude plugin marketplace remove brokkr
 | Skill | Use |
 |---|---|
 | `brokkr-about` | Tells what Brokkr is and where its documentation is. |
+| `brokkr-ephemeral-run` | Starts services at an image tag, drives a soak or load test with the same tag, and tears down. Gives an angreal task template for a product repo. |

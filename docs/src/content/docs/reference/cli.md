@@ -792,7 +792,7 @@ Lists the work orders that wait or run, with their id, type, status, owner and a
 | `--label <LABEL>` | List only the work orders that target this label: a label that you gave to `brokkr work-order create --label`. The form is `key:value`. Repeatable: a work order must have each label. |
 | `--output <FORMAT>` | `table` (the default) or `json`. `json` prints one JSON array of the work orders, as the broker gives them. Each work order has its `id`. An empty list prints `[]`. |
 
-A work order has no labels of its own. The labels of a work order are the labels it targets, as for a stack. Thus a label on a work order also sends it to each agent that has the label. For a test run, give the run label to the agents of the run too.
+A work order has no labels of its own. The labels of a work order are the labels it targets, as for a stack. Thus a label on a work order also sends it to each agent that has the label. The broker refuses the key `run` on an agent, so `run:<id>` only tags: give the work order of a test run a target label too, for example `--label env:soak --label run:abc`.
 
 ```bash
 brokkr work-order list
