@@ -1,0 +1,26 @@
+# The Job of the load. The angreal task replaces ${TAG}, ${RUN_ID}, ${DURATION} and
+# ${DEADLINE} before it creates the work order.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # A new name for each run: the agent does not delete a Job of the same name.
+  name: soak-load-${RUN_ID}
+  namespace: soak
+  labels:
+    brokkr-run: "${RUN_ID}"
+spec:
+  backoffLimit: 0
+  # The cluster stops the Job after this time. A work-order delete does not.
+  activeDeadlineSeconds: ${DEADLINE}
+  # The cluster removes the Job 10 minutes after its end.
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: load
+          # The same tag as the services.
+          image: ghcr.io/example/load-driver:${TAG}
+          args:
+            - --target=http://api.soak.svc:8080
+            - --duration=${DURATION}s
