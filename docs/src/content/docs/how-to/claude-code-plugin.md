@@ -62,3 +62,25 @@ claude plugin marketplace remove brokkr
 |---|---|
 | `brokkr-about` | Tells what Brokkr is and where its documentation is. |
 | `brokkr-ephemeral-run` | Starts services at an image tag, drives a soak or load test with the same tag, and tears down. Gives an angreal task template for a product repo. |
+
+## Check the skills
+
+A skill must name only the commands, the flags and the docs pages that exist. Each pull request that changes the plugin, the CLI or the docs runs this check in CI. To run it in a clone of the repository:
+
+```bash
+angreal plugin check
+```
+
+The task builds the CLI and reads each markdown file in `plugin/skills`:
+
+- A command is a line of a code block, or an inline code span, that runs `brokkr`: the line starts with `brokkr`, or a part of it after `|`, `;`, `&&` or `||` starts with `brokkr` or with `xargs ... brokkr`. A line that ends with `\` goes on to the next line.
+- Each subcommand must exist, and each flag must be in `brokkr <subcommand> --help`.
+- Each link to `https://colliery-io.github.io/brokkr/<path>` must name a page in `docs/src/content/docs`.
+
+Each problem names the file, the line and the command or the link:
+
+```text
+plugin/skills/brokkr-ephemeral-run/SKILL.md:48: unknown flag --follow for `brokkr stack status`
+```
+
+To show a wrong call as an example, end the command with `# skill-check: skip`, or put the line `<!-- skill-check: skip -->` before the code block. The check does not read the commands in other files, such as the angreal task template of a skill. `angreal plugin test` runs the tests of the check.

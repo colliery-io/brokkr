@@ -31,6 +31,7 @@ jobs:
       console: ${{ steps.filter.outputs.console }}
       e2e_scenarios: ${{ steps.filter.outputs.e2e_scenarios }}
       bdd: ${{ steps.filter.outputs.bdd }}
+      skills: ${{ steps.filter.outputs.skills }}
     steps:
       - uses: actions/checkout@v6
       - uses: dorny/paths-filter@v4.0.1
@@ -103,6 +104,18 @@ jobs:
               - '.github/workflows/main.yml'
               - '.github/workflows/bdd.yml'
               - '.github/actions/setup-rust/**'
+            # The skills of the Claude Code plugin name CLI commands and docs
+            # pages (BROKKR-T-0429).
+            skills:
+              - 'plugin/**'
+              - 'crates/brokkr-cli/**'
+              - 'docs/src/content/docs/**'
+              - '.angreal/skill_check.py'
+              - '.angreal/test_skill_check.py'
+              - '.angreal/task_plugin.py'
+              - '.github/workflows/main.yml'
+              - '.github/workflows/skills.yml'
+              - '.github/actions/setup-rust/**'
 
   integration_tests:
     needs: [setup, changes]
@@ -141,6 +154,12 @@ jobs:
     uses: ./.github/workflows/console.yml
     secrets: inherit
 
+  skills:
+    needs: changes
+    if: needs.changes.outputs.skills == 'true'
+    uses: ./.github/workflows/skills.yml
+    secrets: inherit
+
   # One check that reports on each PR under one name, so branch protection can
   # require it (BROKKR-T-0316). A reusable job reports under its nested names
   # when it runs, and under the caller name when an `if:` skips it, so the
@@ -148,7 +167,7 @@ jobs:
   # path-filtered suites only; setup, changes and unit_tests must succeed.
   ci_gate:
     name: CI gate
-    needs: [setup, changes, unit_tests, integration_tests, sdk_contract_tests, bdd_tests, openapi, console]
+    needs: [setup, changes, unit_tests, integration_tests, sdk_contract_tests, bdd_tests, openapi, console, skills]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -164,6 +183,7 @@ jobs:
             bdd_tests=${{ needs.bdd_tests.result }}
             openapi=${{ needs.openapi.result }}
             console=${{ needs.console.result }}
+            skills=${{ needs.skills.result }}
         run: |
           status=0
           for r in $ALWAYS; do
