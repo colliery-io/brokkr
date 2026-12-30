@@ -276,4 +276,50 @@ mod tests {
         assert_eq!(sampler(-0.5), "AlwaysOff");
         assert_eq!(sampler(0.25), "TraceIdRatioBased(0.25)");
     }
+
+    /// Starts the telemetry of this process with no export.
+    fn init_disabled(log_level: &str) {
+        let config = ResolvedTelemetry {
+            enabled: false,
+            otlp_endpoint: String::new(),
+            service_name: "test-service".to_string(),
+            sampling_rate: 0.0,
+        };
+        init(&config, log_level, "text").unwrap();
+    }
+
+    #[test]
+    fn test_set_log_level_changes_the_filter_that_init_installed() {
+        if crate::child_process::is_child() {
+            assert_eq!(set_log_level("debug"), Ok(false), "init did not run");
+            init_disabled("warn");
+            assert!(!tracing::enabled!(tracing::Level::INFO));
+
+            assert_eq!(set_log_level("debug"), Ok(true));
+            assert!(tracing::enabled!(tracing::Level::DEBUG));
+
+            assert!(set_log_level("[").is_err());
+            assert!(tracing::enabled!(tracing::Level::DEBUG));
+            return;
+        }
+        crate::child_process::run(
+            "telemetry::tests::test_set_log_level_changes_the_filter_that_init_installed",
+            None,
+        );
+    }
+
+    #[test]
+    fn test_set_log_level_does_not_override_rust_log() {
+        if crate::child_process::is_child() {
+            init_disabled("debug");
+            assert_eq!(set_log_level("debug"), Ok(false));
+            assert!(tracing::enabled!(tracing::Level::WARN));
+            assert!(!tracing::enabled!(tracing::Level::INFO));
+            return;
+        }
+        crate::child_process::run(
+            "telemetry::tests::test_set_log_level_does_not_override_rust_log",
+            Some("warn"),
+        );
+    }
 }
