@@ -263,6 +263,21 @@ async fn test_metrics_records_http_requests() {
 #[tokio::test]
 async fn test_metrics_contains_all_defined_metrics() {
     let fixture = TestFixture::new();
+
+    // The HTTP metrics appear only after one recorded request. Make that request
+    // here, so that the test does not depend on the tests that ran before it.
+    let app = fixture.create_test_router().with_state(fixture.dal.clone());
+    let _ = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
     let app = fixture.create_test_router().with_state(fixture.dal.clone());
 
     let response = app

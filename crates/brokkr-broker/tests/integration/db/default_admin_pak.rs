@@ -24,6 +24,7 @@
 //! throwaway schema inside the `brokkr` database and drops it afterwards.
 
 use brokkr_broker::db::create_shared_connection_pool;
+use brokkr_broker::utils::pak::create_pak_controller;
 use brokkr_broker::utils::{
     AdminPakOutcome, detect_default_admin_pak_hash, stored_admin_pak_hash, upsert_admin,
 };
@@ -254,6 +255,9 @@ fn test_configured_hash_reapplies_without_minting() {
 #[test]
 fn test_unset_hash_mints_and_returns_the_plaintext_pak() {
     let base = Settings::new(None).expect("Failed to load settings");
+    // `upsert_admin` mints with the process-global controller, which `serve`
+    // creates at startup. Create it here, so that the test can run alone.
+    create_pak_controller(Some(&base)).expect("failed to create the PAK controller");
     let schema = unique_schema("admin_outcome_minted");
     provision_schema(&base, &schema);
 

@@ -114,6 +114,18 @@ impl std::fmt::Display for TelemetryError {
 
 impl std::error::Error for TelemetryError {}
 
+/// Selects the sampler for a sampling rate. A rate of 1.0 or more samples each
+/// trace, and a rate of 0.0 or less samples none.
+fn sampler_for_rate(sampling_rate: f64) -> Sampler {
+    if sampling_rate >= 1.0 {
+        Sampler::AlwaysOn
+    } else if sampling_rate <= 0.0 {
+        Sampler::AlwaysOff
+    } else {
+        Sampler::TraceIdRatioBased(sampling_rate)
+    }
+}
+
 /// Initialize OpenTelemetry tracing with the given configuration.
 ///
 /// If telemetry is disabled in the config, this function sets up a basic
@@ -166,13 +178,7 @@ pub fn init(
         .map_err(|e| TelemetryError::ExporterError(e.to_string()))?;
 
     // Create sampler based on sampling rate
-    let sampler = if config.sampling_rate >= 1.0 {
-        Sampler::AlwaysOn
-    } else if config.sampling_rate <= 0.0 {
-        Sampler::AlwaysOff
-    } else {
-        Sampler::TraceIdRatioBased(config.sampling_rate)
-    };
+    let sampler = sampler_for_rate(config.sampling_rate);
 
     // Create tracer provider with resource attributes
     let tracer_provider = opentelemetry_sdk::trace::TracerProvider::builder()
@@ -238,19 +244,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_disabled_telemetry_config() {
-        let config = ResolvedTelemetry {
-            enabled: false,
-            otlp_endpoint: "http://localhost:4317".to_string(),
-            service_name: "test-service".to_string(),
-            sampling_rate: 0.1,
-        };
-
-        assert!(!config.enabled);
-        assert_eq!(config.service_name, "test-service");
-    }
-
-    #[test]
     fn test_reloaded_log_level_changes_what_tracing_emits() {
         // The handle must change the live filter, not only a stored value.
         // A local subscriber is used so the test does not need the global one.
@@ -274,21 +267,13 @@ mod tests {
 
     #[test]
     fn test_sampling_rate_bounds() {
-        // Test that sampling rate is properly bounded
-        let config = ResolvedTelemetry {
-            enabled: true,
-            otlp_endpoint: "http://localhost:4317".to_string(),
-            service_name: "test-service".to_string(),
-            sampling_rate: 1.5, // > 1.0 should use AlwaysOn
-        };
-        assert!(config.sampling_rate >= 1.0);
+        // Compared by name: `Sampler` has no `PartialEq`.
+        let sampler = |rate| format!("{:?}", sampler_for_rate(rate));
 
-        let config2 = ResolvedTelemetry {
-            enabled: true,
-            otlp_endpoint: "http://localhost:4317".to_string(),
-            service_name: "test-service".to_string(),
-            sampling_rate: -0.5, // < 0.0 should use AlwaysOff
-        };
-        assert!(config2.sampling_rate <= 0.0);
+        assert_eq!(sampler(1.5), "AlwaysOn");
+        assert_eq!(sampler(1.0), "AlwaysOn");
+        assert_eq!(sampler(0.0), "AlwaysOff");
+        assert_eq!(sampler(-0.5), "AlwaysOff");
+        assert_eq!(sampler(0.25), "TraceIdRatioBased(0.25)");
     }
 }

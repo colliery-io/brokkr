@@ -433,8 +433,7 @@ mod tests {
 
     #[test]
     fn test_get_audit_logger_uninitialized() {
-        // When not initialized, should return None
-        // Note: In test environment, this may or may not be None depending on other tests
-        let _ = get_audit_logger();
+        // No unit test initializes the global logger, so it is always None here.
+        assert!(get_audit_logger().is_none());
     }
 }
