@@ -302,13 +302,13 @@ mod tests {
     }
 
     #[test]
-    /// Tests thread safety and performance of the logger under concurrent usage.
+    /// Tests thread safety of the logger under concurrent usage.
     ///
     /// This test:
     /// 1. Spawns multiple threads that perform logging operations and level changes
-    /// 2. Measures the time taken for operations and the maximum time for a single log
-    /// 3. Verifies that all operations complete without errors or deadlocks
-    /// 4. Checks that no single log operation takes an unusually long time
+    /// 2. Verifies that all operations complete without errors or deadlocks
+    ///
+    /// It prints the times but sets no limit: they depend on the load of the machine.
     fn test_thread_safety_and_performance() {
         let _env = crate::test_lock::guard();
         init("info").expect("Failed to initialize logger");
@@ -372,13 +372,6 @@ mod tests {
         println!("Total log operations: {}", total_log_operations);
         println!("Total level changes: {}", total_level_changes);
         println!("Max time for a single log operation: {:?}", max_log_time);
-
-        // Check that no single log operation took an unusually long time (adjust threshold as needed)
-        assert!(
-            max_log_time < Duration::from_millis(10),
-            "A log operation took too long: {:?}",
-            max_log_time
-        );
 
         // Verify that the total operation count is correct
         assert_eq!(

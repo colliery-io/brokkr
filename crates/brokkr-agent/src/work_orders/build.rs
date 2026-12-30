@@ -185,11 +185,7 @@ pub async fn execute_build(
     );
 
     // Create BuildRun
-    let buildrun_name = format!(
-        "{}-{}",
-        build_name,
-        &work_order_id[..8.min(work_order_id.len())]
-    );
+    let buildrun_name = buildrun_name(&build_name, work_order_id);
     info!("Creating BuildRun '{}'", buildrun_name);
 
     let _buildrun = create_buildrun(
@@ -502,6 +498,16 @@ pub(crate) fn interpret_buildrun_status(status: &BuildRunStatus) -> Result<Optio
 
     // No Succeeded condition found yet - still initializing
     Ok(None)
+}
+
+/// Name of the BuildRun for a work order: the Build name and the first 8
+/// characters of the work order ID.
+fn buildrun_name(build_name: &str, work_order_id: &str) -> String {
+    format!(
+        "{}-{}",
+        build_name,
+        &work_order_id[..8.min(work_order_id.len())]
+    )
 }
 
 #[cfg(test)]
@@ -942,23 +948,16 @@ spec: {}
     fn test_buildrun_name_generation_short_id() {
         let build_name = "my-build";
         let work_order_id = "abc123";
-        let buildrun_name = format!(
-            "{}-{}",
-            build_name,
-            &work_order_id[..8.min(work_order_id.len())]
-        );
-        assert_eq!(buildrun_name, "my-build-abc123");
+        assert_eq!(buildrun_name(build_name, work_order_id), "my-build-abc123");
     }
 
     #[test]
     fn test_buildrun_name_generation_long_id() {
         let build_name = "my-build";
         let work_order_id = "12345678-abcd-efgh-ijkl-mnopqrstuvwx";
-        let buildrun_name = format!(
-            "{}-{}",
-            build_name,
-            &work_order_id[..8.min(work_order_id.len())]
+        assert_eq!(
+            buildrun_name(build_name, work_order_id),
+            "my-build-12345678"
         );
-        assert_eq!(buildrun_name, "my-build-12345678");
     }
 }

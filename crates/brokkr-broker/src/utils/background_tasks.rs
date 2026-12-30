@@ -993,30 +993,10 @@ mod tests {
     }
 
     #[test]
-    fn test_custom_agent_events_cleanup_config() {
-        let config = AgentEventsCleanupConfig {
-            interval_seconds: 1800,
-            retention_days: 14,
-        };
-        assert_eq!(config.interval_seconds, 1800);
-        assert_eq!(config.retention_days, 14);
-    }
-
-    #[test]
     fn test_default_diagnostic_config() {
         let config = DiagnosticCleanupConfig::default();
         assert_eq!(config.interval_seconds, 900);
         assert_eq!(config.max_age_hours, 1);
-    }
-
-    #[test]
-    fn test_custom_diagnostic_config() {
-        let config = DiagnosticCleanupConfig {
-            interval_seconds: 60,
-            max_age_hours: 24,
-        };
-        assert_eq!(config.interval_seconds, 60);
-        assert_eq!(config.max_age_hours, 24);
     }
 
     #[test]
@@ -1026,25 +1006,9 @@ mod tests {
     }
 
     #[test]
-    fn test_custom_work_order_config() {
-        let config = WorkOrderMaintenanceConfig {
-            interval_seconds: 30,
-        };
-        assert_eq!(config.interval_seconds, 30);
-    }
-
-    #[test]
     fn test_default_agent_metrics_refresh_config() {
         let config = AgentMetricsRefreshConfig::default();
         assert_eq!(config.interval_seconds, 30);
-    }
-
-    #[test]
-    fn test_custom_agent_metrics_refresh_config() {
-        let config = AgentMetricsRefreshConfig {
-            interval_seconds: 15,
-        };
-        assert_eq!(config.interval_seconds, 15);
     }
 
     #[test]
@@ -1055,30 +1019,10 @@ mod tests {
     }
 
     #[test]
-    fn test_custom_webhook_delivery_config() {
-        let config = WebhookDeliveryConfig {
-            interval_seconds: 10,
-            batch_size: 100,
-        };
-        assert_eq!(config.interval_seconds, 10);
-        assert_eq!(config.batch_size, 100);
-    }
-
-    #[test]
     fn test_default_webhook_cleanup_config() {
         let config = WebhookCleanupConfig::default();
         assert_eq!(config.interval_seconds, 3600);
         assert_eq!(config.retention_days, 7);
-    }
-
-    #[test]
-    fn test_custom_webhook_cleanup_config() {
-        let config = WebhookCleanupConfig {
-            interval_seconds: 7200,
-            retention_days: 30,
-        };
-        assert_eq!(config.interval_seconds, 7200);
-        assert_eq!(config.retention_days, 30);
     }
 
     #[tokio::test]

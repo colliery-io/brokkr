@@ -118,7 +118,40 @@ fn test_list_stacks() {
 
 #[test]
 fn test_update_stack() {
-    // ... (rest of the test remains the same)
+    let fixture = TestFixture::new();
+    let generator = fixture.create_test_generator(
+        "Test Generator".to_string(),
+        None,
+        "test_api_key_hash".to_string(),
+    );
+    let mut stack = fixture.create_test_stack("Before".to_string(), None, generator.id);
+    let other = fixture.create_test_stack("Other".to_string(), None, generator.id);
+
+    stack.name = "After".to_string();
+    stack.description = Some("New description".to_string());
+    let returned = fixture
+        .dal
+        .stacks()
+        .update(stack.id, &stack)
+        .expect("Failed to update stack");
+    assert_eq!(returned.name, "After");
+
+    let stored = fixture
+        .dal
+        .stacks()
+        .get(vec![stack.id])
+        .expect("Failed to get stack");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].name, "After");
+    assert_eq!(stored[0].description.as_deref(), Some("New description"));
+
+    // The update changes only the stack that it names.
+    let untouched = fixture
+        .dal
+        .stacks()
+        .get(vec![other.id])
+        .expect("Failed to get stack");
+    assert_eq!(untouched[0].name, "Other");
 }
 
 #[test]
