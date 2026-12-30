@@ -856,6 +856,55 @@ mod tests {
         );
     }
 
+    /// `default.toml` gives the CORS lists as arrays. Compare the whole lists:
+    /// an empty list, or a wider default such as `*`, must fail (BROKKR-T-0434).
+    #[test]
+    fn cors_lists_load_from_the_arrays_in_default_toml() {
+        let _env = env_guard();
+        let cors = Settings::new(None).unwrap().cors;
+
+        assert_eq!(cors.allowed_origins, ["http://localhost:3001"]);
+        assert_eq!(
+            cors.allowed_methods,
+            ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
+        );
+        assert_eq!(cors.allowed_headers, ["Authorization", "Content-Type"]);
+    }
+
+    /// The Helm chart sets the CORS lists as comma-separated environment
+    /// variables, so this is the form that a deployed broker reads
+    /// (BROKKR-T-0434).
+    #[test]
+    fn cors_lists_load_from_comma_separated_environment_variables() {
+        const VARS: [(&str, &str); 3] = [
+            (
+                "BROKKR__CORS__ALLOWED_ORIGINS",
+                "https://ui.example.com, https://admin.example.com",
+            ),
+            ("BROKKR__CORS__ALLOWED_METHODS", "GET,POST"),
+            ("BROKKR__CORS__ALLOWED_HEADERS", "Authorization"),
+        ];
+
+        let _env = env_guard();
+        for (name, value) in VARS {
+            unsafe { std::env::set_var(name, value) };
+        }
+        let settings = Settings::new(None);
+        // Before the first unwrap or assertion, so that a failure does not
+        // leave the variables set for the other tests.
+        for (name, _) in VARS {
+            unsafe { std::env::remove_var(name) };
+        }
+        let cors = settings.unwrap().cors;
+
+        assert_eq!(
+            cors.allowed_origins,
+            ["https://ui.example.com", "https://admin.example.com"]
+        );
+        assert_eq!(cors.allowed_methods, ["GET", "POST"]);
+        assert_eq!(cors.allowed_headers, ["Authorization"]);
+    }
+
     #[test]
     fn test_telemetry_default_values() {
         let settings = Settings::new(None).unwrap();
