@@ -12,7 +12,7 @@
 use brokkr_utils::config::ReloadableConfig;
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tracing::{debug, error, info, warn};
 
 /// Configuration for the file watcher.
@@ -162,57 +162,40 @@ async fn run_config_watcher(
 
     info!("Config file watcher started for '{}'", config_path);
 
-    // Track last reload time for debouncing
-    let mut last_reload: Option<Instant> = None;
-
     // Process events
     loop {
         // Await with a timeout instead of blocking: an idle tick just loops.
         match tokio::time::timeout(Duration::from_secs(60), rx.recv()).await {
             Ok(Some(())) => {
-                // Check debounce
-                let should_reload = match last_reload {
-                    Some(last) => last.elapsed() >= debounce_duration,
-                    None => true,
-                };
+                // Wait for the debounce period to catch rapid successive
+                // changes, then drop their events: the reload below reads the
+                // file after all of them. Each later event must cause a reload.
+                // An event that is ignored here is a change that the broker
+                // never applies (BROKKR-T-0437).
+                tokio::time::sleep(debounce_duration).await;
+                while rx.try_recv().is_ok() {}
 
-                if should_reload {
-                    // Wait for debounce period to catch rapid successive changes
-                    tokio::time::sleep(debounce_duration).await;
-
-                    // Drain any additional events that came in
-                    while rx.try_recv().is_ok() {}
-
-                    debug!("Config file change detected, reloading...");
-                    last_reload = Some(Instant::now());
-
-                    // Perform the reload
-                    match config.reload() {
-                        Ok(changes) => {
-                            if changes.is_empty() {
-                                debug!("Config file changed but no configuration changes detected");
-                            } else {
+                debug!("Config file change detected, reloading...");
+                match config.reload() {
+                    Ok(changes) => {
+                        if changes.is_empty() {
+                            debug!("Config file changed but no configuration changes detected");
+                        } else {
+                            info!(
+                                "Config file watcher triggered configuration reload with {} change(s):",
+                                changes.len()
+                            );
+                            for change in &changes {
                                 info!(
-                                    "Config file watcher triggered configuration reload with {} change(s):",
-                                    changes.len()
+                                    "  - {}: '{}' -> '{}'",
+                                    change.key, change.old_value, change.new_value
                                 );
-                                for change in &changes {
-                                    info!(
-                                        "  - {}: '{}' -> '{}'",
-                                        change.key, change.old_value, change.new_value
-                                    );
-                                }
                             }
                         }
-                        Err(e) => {
-                            error!("Failed to reload configuration from file change: {}", e);
-                        }
                     }
-                } else {
-                    debug!(
-                        "Debouncing config file change (last reload {}ms ago)",
-                        last_reload.map(|l| l.elapsed().as_millis()).unwrap_or(0)
-                    );
+                    Err(e) => {
+                        error!("Failed to reload configuration from file change: {}", e);
+                    }
                 }
             }
             Err(_elapsed) => {
@@ -290,40 +273,120 @@ mod tests {
         std::fs::rename(&next, path).unwrap();
     }
 
+    /// A running watcher on a file of its own.
+    struct Watched {
+        dir: tempfile::TempDir,
+        config: ReloadableConfig,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Watched {
+        /// Starts the watcher, and returns after its first reload: the value
+        /// of the config is then 200.
+        async fn start(debounce: Duration) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("brokkr.toml");
+            write_config(&path, 100);
+            let file = path.to_str().unwrap().to_string();
+            let config = ReloadableConfig::new(Some(file.clone())).unwrap();
+            assert_eq!(config.cors_max_age_seconds(), 100);
+            let task = start_config_watcher(
+                config.clone(),
+                ConfigWatcherConfig {
+                    config_file_path: file,
+                    debounce_duration: debounce,
+                    enabled: true,
+                },
+            )
+            .expect("the watcher starts");
+            let watched = Self { dir, config, task };
+
+            // The watcher gives no signal when it is ready, and it does not see
+            // a change from before that. So write again until the reload.
+            for _ in 0..50 {
+                write_config(&watched.path(), 200);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                if watched.config.cors_max_age_seconds() == 200 {
+                    break;
+                }
+            }
+            assert_eq!(watched.config.cors_max_age_seconds(), 200);
+            // Let the events of the last writes pass.
+            tokio::time::sleep(debounce * 3).await;
+            watched
+        }
+
+        fn path(&self) -> std::path::PathBuf {
+            self.dir.path().join("brokkr.toml")
+        }
+
+        async fn wait_for(&self, max_age_seconds: u64) {
+            for _ in 0..500 {
+                if self.config.cors_max_age_seconds() == max_age_seconds {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!(
+                "the config has {} after 10 s, not {max_age_seconds}",
+                self.config.cors_max_age_seconds()
+            );
+        }
+    }
+
+    impl Drop for Watched {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
     #[tokio::test]
     async fn test_watcher_reloads_the_config_when_the_file_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("brokkr.toml");
-        write_config(&path, 100);
-        let file = path.to_str().unwrap().to_string();
-        let config = ReloadableConfig::new(Some(file.clone())).unwrap();
-        assert_eq!(config.cors_max_age_seconds(), 100);
+        let watched = Watched::start(Duration::from_millis(50)).await;
+        write_config(&watched.path(), 300);
+        watched.wait_for(300).await;
+    }
 
-        let watcher = start_config_watcher(
-            config.clone(),
-            ConfigWatcherConfig {
-                config_file_path: file,
-                debounce_duration: Duration::from_millis(50),
-                enabled: true,
-            },
-        )
-        .expect("the watcher starts");
+    #[tokio::test]
+    async fn test_watcher_applies_a_change_soon_after_a_reload() {
+        // The second change comes less than one debounce time after the reload
+        // of the first. No later event tells the watcher about it.
+        let watched = Watched::start(Duration::from_millis(500)).await;
+        write_config(&watched.path(), 300);
+        watched.wait_for(300).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        write_config(&watched.path(), 400);
+        watched.wait_for(400).await;
+    }
 
-        // The watcher gives no signal when it is ready, and it does not see a
-        // change from before that. So write again until the reload.
-        for _ in 0..50 {
-            write_config(&path, 200);
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            if config.cors_max_age_seconds() == 200 {
+    #[tokio::test]
+    async fn test_watcher_continues_after_a_malformed_file() {
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let _subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
+                .finish(),
+        );
+        let watched = Watched::start(Duration::from_millis(50)).await;
+
+        std::fs::write(watched.path(), "[cors\nmax_age_seconds = 300\n").unwrap();
+        let mut logged = String::new();
+        for _ in 0..500 {
+            logged = std::fs::read_to_string(log.path()).unwrap();
+            if logged.contains("Failed to reload configuration") {
                 break;
             }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert_eq!(config.cors_max_age_seconds(), 200);
         assert!(
-            !watcher.is_finished(),
-            "the watcher continues after a reload"
+            logged.contains("Failed to reload configuration"),
+            "{logged}"
         );
-        watcher.abort();
+        assert_eq!(watched.config.cors_max_age_seconds(), 200);
+
+        write_config(&watched.path(), 400);
+        watched.wait_for(400).await;
     }
 
     #[tokio::test]

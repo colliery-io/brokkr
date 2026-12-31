@@ -109,7 +109,7 @@ All other settings need a broker restart. These include:
 
 A reload starts in one of two ways:
 
-- **The config-file watcher.** When `BROKKR_CONFIG_FILE` names a file that exists at startup, the broker watches that file. When the file changes, the broker waits for the debounce time (default 5 seconds, set with `BROKKR_CONFIG_WATCHER_DEBOUNCE_SECONDS`), then reloads. The log shows `Config file watcher triggered configuration reload`. Set `BROKKR_CONFIG_WATCHER_ENABLED=false` to stop the watcher.
+- **The config-file watcher.** When `BROKKR_CONFIG_FILE` names a file that exists at startup, the broker watches that file. When the file changes, the broker waits for the debounce time (default 5 seconds, set with `BROKKR_CONFIG_WATCHER_DEBOUNCE_SECONDS`), then reloads. The log shows `Config file watcher triggered configuration reload`. Set `BROKKR_CONFIG_WATCHER_ENABLED=false` to stop the watcher. If the broker cannot read the file, for example because the TOML is malformed, it keeps the values that it has. The log shows `Failed to reload configuration from file change` and the cause. Correct the file, and the watcher reloads it.
 - **The admin endpoint.** Send this request with an admin PAK (Prefixed API Key):
 
 ```bash

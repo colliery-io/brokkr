@@ -454,7 +454,7 @@ impl Settings {
         s = s.add_source(Environment::with_prefix("BROKKR").separator("__"));
 
         // Build the configuration
-        let settings = s.build().unwrap();
+        let settings = s.build()?;
 
         // Deserialize the configuration into a Settings instance
         settings.try_deserialize()
@@ -1154,6 +1154,28 @@ mod tests {
         assert_eq!(dynamic.webhook_delivery_interval_seconds, 5); // default
         assert_eq!(dynamic.webhook_delivery_batch_size, 50); // default
         assert_eq!(dynamic.webhook_cleanup_retention_days, 7); // default
+    }
+
+    #[test]
+    /// A malformed file is an error, not a panic, and a reload that fails keeps
+    /// the values (BROKKR-T-0437).
+    fn test_malformed_file_is_an_error() {
+        let _env = crate::test_lock::guard();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brokkr.toml");
+        let file = Some(path.to_str().unwrap().to_string());
+        std::fs::write(&path, "[cors]\nmax_age_seconds = 200\n").unwrap();
+        let config = ReloadableConfig::new(file.clone()).unwrap();
+
+        std::fs::write(&path, "[cors\nmax_age_seconds = 300\n").unwrap();
+        assert!(config.reload().is_err());
+        assert_eq!(config.cors_max_age_seconds(), 200);
+        let error = Settings::new(file.clone()).unwrap_err().to_string();
+        assert!(error.contains("brokkr.toml"), "{error}");
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(config.reload().is_err(), "a missing file is an error also");
+        assert_eq!(config.cors_max_age_seconds(), 200);
     }
 
     #[test]
