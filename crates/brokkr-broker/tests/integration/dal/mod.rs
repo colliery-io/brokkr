@@ -20,6 +20,7 @@ mod generators;
 mod stack_annotations;
 mod stack_labels;
 mod stacks;
+mod template_targets;
 mod templates;
 mod webhook_deliveries;
 mod webhook_subscriptions;

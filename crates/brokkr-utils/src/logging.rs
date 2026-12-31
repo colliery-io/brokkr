@@ -379,4 +379,59 @@ mod tests {
             thread_count * operations_per_thread
         );
     }
+
+    #[test]
+    /// The `enabled` method follows the current level.
+    fn test_enabled_follows_the_level() {
+        let _env = crate::test_lock::guard();
+        let enabled = |level| log::Log::enabled(&LOGGER, &Metadata::builder().level(level).build());
+
+        update_log_level("warn").unwrap();
+        assert!(enabled(log::Level::Error));
+        assert!(enabled(log::Level::Warn));
+        assert!(!enabled(log::Level::Info));
+
+        update_log_level("debug").unwrap();
+        assert!(enabled(log::Level::Debug));
+        assert!(!enabled(log::Level::Trace));
+
+        update_log_level("off").unwrap();
+        assert!(!enabled(log::Level::Error));
+        update_log_level("info").unwrap();
+    }
+
+    #[test]
+    fn test_text_output() {
+        if crate::child_process::is_child() {
+            init("warn").unwrap();
+            warn!("kept {}", 1);
+            info!("dropped");
+            return;
+        }
+        let output = crate::child_process::run("logging::tests::test_text_output", None);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(" - WARN: kept 1\n"), "{stderr}");
+        assert!(!stderr.contains("dropped"), "{stderr}");
+    }
+
+    #[test]
+    fn test_json_output() {
+        if crate::child_process::is_child() {
+            init_with_format("info", "JSON").unwrap();
+            info!("kept {}", 1);
+            debug!("dropped");
+            return;
+        }
+        let output = crate::child_process::run("logging::tests::test_json_output", None);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let entries: Vec<serde_json::Value> = stderr
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        assert_eq!(entries.len(), 1, "{stderr}");
+        assert_eq!(entries[0]["level"], "info");
+        assert_eq!(entries[0]["message"], "kept 1");
+        assert_eq!(entries[0]["target"], module_path!());
+        assert!(!stderr.contains("dropped"), "{stderr}");
+    }
 }

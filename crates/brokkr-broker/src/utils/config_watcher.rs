@@ -232,6 +232,7 @@ async fn run_config_watcher(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serial_test::serial;
 
     #[test]
     fn test_config_watcher_config_default() {
@@ -242,6 +243,7 @@ mod tests {
     }
 
     #[test]
+    #[serial(config_watcher_env)]
     fn test_config_from_environment_no_file() {
         // TODO: Audit that the environment access only happens in single-threaded code.
         unsafe { std::env::remove_var("BROKKR_CONFIG_FILE") };
@@ -250,16 +252,87 @@ mod tests {
     }
 
     #[test]
-    fn test_config_from_environment_disabled() {
+    #[serial(config_watcher_env)]
+    fn test_config_from_environment_reads_each_variable() {
+        // The file must exist: a missing file disables the watcher also.
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
         // TODO: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::set_var("BROKKR_CONFIG_FILE", "/tmp/test-config.toml") };
+        unsafe {
+            std::env::set_var("BROKKR_CONFIG_FILE", path);
+            std::env::set_var("BROKKR_CONFIG_WATCHER_DEBOUNCE_SECONDS", "7");
+        }
+        let enabled = ConfigWatcherConfig::from_environment();
         // TODO: Audit that the environment access only happens in single-threaded code.
         unsafe { std::env::set_var("BROKKR_CONFIG_WATCHER_ENABLED", "false") };
-        let config = ConfigWatcherConfig::from_environment();
-        assert!(config.is_none());
+        let disabled = ConfigWatcherConfig::from_environment();
         // TODO: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("BROKKR_CONFIG_FILE") };
-        // TODO: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("BROKKR_CONFIG_WATCHER_ENABLED") };
+        unsafe {
+            std::env::remove_var("BROKKR_CONFIG_FILE");
+            std::env::remove_var("BROKKR_CONFIG_WATCHER_DEBOUNCE_SECONDS");
+            std::env::remove_var("BROKKR_CONFIG_WATCHER_ENABLED");
+        }
+
+        let enabled = enabled.expect("the watcher is enabled");
+        assert_eq!(enabled.config_file_path, path);
+        assert_eq!(enabled.debounce_duration, Duration::from_secs(7));
+        assert!(disabled.is_none());
+    }
+
+    /// Replaces the file in one step, so that a reload cannot read a part of it.
+    fn write_config(path: &Path, max_age_seconds: u64) {
+        let next = path.with_extension("next");
+        std::fs::write(
+            &next,
+            format!("[cors]\nmax_age_seconds = {max_age_seconds}\n"),
+        )
+        .unwrap();
+        std::fs::rename(&next, path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_watcher_reloads_the_config_when_the_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("brokkr.toml");
+        write_config(&path, 100);
+        let file = path.to_str().unwrap().to_string();
+        let config = ReloadableConfig::new(Some(file.clone())).unwrap();
+        assert_eq!(config.cors_max_age_seconds(), 100);
+
+        let watcher = start_config_watcher(
+            config.clone(),
+            ConfigWatcherConfig {
+                config_file_path: file,
+                debounce_duration: Duration::from_millis(50),
+                enabled: true,
+            },
+        )
+        .expect("the watcher starts");
+
+        // The watcher gives no signal when it is ready, and it does not see a
+        // change from before that. So write again until the reload.
+        for _ in 0..50 {
+            write_config(&path, 200);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if config.cors_max_age_seconds() == 200 {
+                break;
+            }
+        }
+        assert_eq!(config.cors_max_age_seconds(), 200);
+        assert!(
+            !watcher.is_finished(),
+            "the watcher continues after a reload"
+        );
+        watcher.abort();
+    }
+
+    #[tokio::test]
+    async fn test_disabled_watcher_does_not_start() {
+        let config = ReloadableConfig::new(None).unwrap();
+        let watcher_config = ConfigWatcherConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        assert!(start_config_watcher(config, watcher_config).is_none());
     }
 }
