@@ -374,6 +374,9 @@ How it works:
    `configReload.debounceSeconds`, and reloads. The log shows
    `Config file watcher triggered configuration reload`.
 
+If the file is malformed, the broker keeps the values that it has, and the log shows
+`Failed to reload configuration from file change`. Correct the ConfigMap, and the broker reloads.
+
 The broker watches a file. It does not call the Kubernetes API, so the chart creates no Role or
 RoleBinding, and the pod runs as its own ServiceAccount without an API token
 (`serviceAccount.*`).
